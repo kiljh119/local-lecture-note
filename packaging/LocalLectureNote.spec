@@ -13,24 +13,28 @@ datas = [
     (str(ROOT / "packaging" / "app.ico"), "."),
 ]
 binaries = []
-hiddenimports = ["app.runtime", "app.notes", "app.review", "app.course", "app.rag", "pystray._win32"]
+hiddenimports = ["app.runtime", "app.notes", "app.review", "app.course", "app.rag",
+                 "desktop", "desktop.mainwindow", "desktop.lecture", "desktop.pages", "desktop.mindmap", "desktop.widgets",
+                 "desktop.backend", "desktop.theme", "PySide6.QtPdf", "PySide6.QtPdfWidgets", "PySide6.QtMultimedia",
+                 "PySide6.QtMultimediaWidgets", "PySide6.QtSvg", "PySide6.QtNetwork"]
 hiddenimports += collect_submodules("uvicorn")
 hiddenimports += collect_submodules("yt_dlp")
 
-for pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "tokenizers", "av", "pymupdf", "pptx", "docx", "huggingface_hub",
-            "webview", "clr_loader", "pythonnet"):
+for pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "tokenizers", "av", "pymupdf", "pptx", "docx", "huggingface_hub"):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b
     hiddenimports += h
 
 a = Analysis(
-    [str(ROOT / "launcher.py")],
+    [str(ROOT / "desktop_main.py")],
     pathex=[str(ROOT)],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
-    excludes=["tkinter", "matplotlib", "IPython", "pytest", "nvidia"],
+    excludes=["tkinter", "matplotlib", "IPython", "pytest", "nvidia", "webview", "pythonnet", "clr_loader", "pystray",
+              "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore", "PySide6.QtQuick3D", "PySide6.QtCharts",
+              "PySide6.QtDataVisualization", "PySide6.QtGraphs", "PySide6.QtLocation", "PySide6.QtBluetooth"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

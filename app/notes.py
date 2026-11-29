@@ -118,13 +118,16 @@ def _lines(page):
 
 def _find(page, phrase):
     """슬라이드에서 구절 위치 찾기. 그대로 없으면 글자가 가장 많이 겹치는 줄을 골라요 (LLM이 살짝 바꿔 쓴 경우)."""
+    # LLM이 슬라이드의 글머리표(•)까지 같이 베껴 오면 •만 따로 잡혀서, 앞의 기호는 떼고 찾아요
+    phrase = re.sub(r"^[\s•·▪●○◦\-–*]+", "", phrase or "").strip()
     if not phrase:
         return []
     for cand in (phrase, phrase[:12], phrase[:8]):
         if len(cand) >= 3:
             hits = page.search_for(cand)
             if hits:
-                return hits
+                # 한 구절이 여러 조각으로 잡히면 가장 넓은 조각(본문)을 앞으로
+                return sorted(hits, key=lambda r: -r.width)
     g = _grams(phrase)
     if len(g) < 2:
         return []

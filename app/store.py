@@ -26,17 +26,31 @@ def lecture_dir(lid: str) -> Path:
 
 def read(lid, name, default=None):
     f = lecture_dir(lid) / f"{name}.json"
-    if not f.exists():
-        return default
-    return json.loads(f.read_text(encoding="utf-8"))
+    for i in range(20):
+        if not f.exists():
+            return default
+        try:
+            return json.loads(f.read_text(encoding="utf-8"))
+        except (PermissionError, json.JSONDecodeError):
+            # 윈도우: 다른 스레드가 막 바꿔 쓰는 중이면 잠깐 기다렸다 다시
+            time.sleep(0.05 * (i + 1))
+    return default
 
 
 def write(lid, name, obj):
     d = lecture_dir(lid)
     d.mkdir(parents=True, exist_ok=True)
-    tmp = d / f".{name}.json.tmp"
+    tmp = d / f".{name}.{uuid.uuid4().hex[:8]}.tmp"
     tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(d / f"{name}.json")
+    for i in range(30):
+        try:
+            tmp.replace(d / f"{name}.json")
+            return
+        except PermissionError:
+            # 윈도우: 누가 그 파일을 읽고 있으면 바꿔치기가 거부돼요 → 잠깐 뒤 다시
+            time.sleep(0.05 * (i + 1))
+    tmp.unlink(missing_ok=True)
+    raise PermissionError(f"{name}.json을 저장하지 못했어요 (다른 프로그램이 사용 중)")
 
 
 def meta(lid):

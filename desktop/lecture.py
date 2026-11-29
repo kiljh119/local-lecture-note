@@ -1,0 +1,827 @@
+"""강의 화면: 제목·상태 · 플레이어 · 탭(요약/받아쓰기/개념/퀴즈/카드/마인드맵/질문/강의자료)."""
+import json
+import random
+import re
+from pathlib import Path
+
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimediaWidgets import QVideoWidget
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
+                               QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSlider,
+                               QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
+
+from . import backend as be
+from . import theme
+from .theme import T
+from .widgets import Card, IconButton, Markdown, Scroll, Spinner, clear, hline, label, no_emoji, row, tool
+
+NUM = "①②③④⑤⑥"
+TYPE_LABEL = {"mc": "객관식", "ox": "O/X", "blank": "빈칸", "short": "단답형"}
+TABS = [("summary", "요약"), ("transcript", "받아쓰기"), ("concepts", "개념"), ("quiz", "퀴즈"), ("cards", "플래시카드"),
+        ("mindmap", "마인드맵"), ("ask", "질문하기"), ("materials", "강의자료·필기")]
+
+
+def save_text(parent, name, text, flt="텍스트 (*.txt)"):
+    path, _ = QFileDialog.getSaveFileName(parent, "저장", name, flt)
+    if path:
+        Path(path).write_text(text, encoding="utf-8")
+
+
+def time_btn(sec, cb, text=None):
+    b = QPushButton(text or be.fmt(sec))
+    b.setObjectName("Ghost")
+    b.setCursor(Qt.PointingHandCursor)
+    b.setStyleSheet(f"color:{T['accent']}; padding:2px 4px; font-variant-numeric: tabular-nums;")
+    b.clicked.connect(lambda: cb(sec))
+    return b
+
+
+class Player(QWidget):
+    """영상·오디오 플레이어 (서버가 LMS 영상도 중계해줘요)."""
+
+    def __init__(self, lid):
+        super().__init__()
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(6)
+        self.video = QVideoWidget()
+        self.video.setMinimumHeight(220)
+        self.video.setMaximumHeight(320)
+        self.video.setVisible(False)
+        self.video.setStyleSheet("background:#000; border-radius:8px;")
+        v.addWidget(self.video)
+        self.p = QMediaPlayer(self)
+        self.out = QAudioOutput(self)
+        self.p.setAudioOutput(self.out)
+        self.p.setVideoOutput(self.video)
+        self.p.setSource(QUrl(f"{be.URL}/api/lectures/{lid}/media"))
+        self.p.hasVideoChanged.connect(lambda has: self.video.setVisible(has and self.show_video.isChecked()))
+
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        self.play = IconButton("", "play")
+        self.play.setFixedWidth(36)
+        self.play.clicked.connect(self.toggle)
+        self.time = label("00:00 / 00:00", "Muted")
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.sliderMoved.connect(lambda ms: self.p.setPosition(ms))
+        self.speed = QComboBox()
+        for s in ("1×", "1.25×", "1.5×", "1.75×", "2×"):
+            self.speed.addItem(s, float(s[:-1]))
+        self.speed.currentIndexChanged.connect(lambda: self.p.setPlaybackRate(self.speed.currentData()))
+        self.show_video = IconButton("영상", "layers", "Toggle")
+        self.show_video.setCheckable(True)
+        self.show_video.setChecked(True)
+        self.show_video.toggled.connect(lambda on: self.video.setVisible(on and self.p.hasVideo()))
+        for w in (self.play, self.time):
+            bar.addWidget(w)
+        bar.addWidget(self.slider, 1)
+        bar.addWidget(self.speed)
+        bar.addWidget(self.show_video)
+        v.addLayout(bar)
+        self.p.positionChanged.connect(self._pos)
+        self.p.durationChanged.connect(lambda d: self.slider.setRange(0, d))
+        self.p.playbackStateChanged.connect(lambda s: self.play.set_icon("pause" if s == QMediaPlayer.PlayingState else "play"))
+        self.p.errorOccurred.connect(lambda *_: self.time.setText("이 강의는 재생할 수 있는 영상·음성이 없어요"))
+
+    def _pos(self, ms):
+        if not self.slider.isSliderDown():
+            self.slider.setValue(ms)
+        self.time.setText(f"{be.fmt(ms / 1000)} / {be.fmt(self.p.duration() / 1000)}")
+
+    def toggle(self):
+        (self.p.pause if self.p.playbackState() == QMediaPlayer.PlayingState else self.p.play)()
+
+    def seek(self, sec):
+        self.p.setPosition(int(sec * 1000))
+        self.p.play()
+
+    def stop(self):
+        self.p.stop()
+        self.p.setSource(QUrl())
+
+
+class LectureView(QWidget):
+    def __init__(self, win, lid, tab=None, seek=None):
+        super().__init__()
+        self.setObjectName("Page")
+        self.win, self.lid = win, lid
+        self.tab = tab or "summary"
+        self.d = be.lecture(lid)
+        self.chat = []
+        self.quiz_set = None
+        v = QVBoxLayout(self)
+        v.setContentsMargins(36, 26, 36, 0)
+        v.setSpacing(10)
+
+        # 머리
+        self.head = QHBoxLayout()
+        tv = QVBoxLayout()
+        tv.setSpacing(2)
+        self.title = label("", "H1", wrap=True)
+        self.meta = label("", "Meta")
+        tv.addWidget(self.title)
+        tv.addWidget(self.meta)
+        self.head.addLayout(tv, 1)
+        e = IconButton("편집", "edit")
+        e.clicked.connect(self.edit)
+        dl = IconButton("", "trash")
+        dl.setToolTip("강의 삭제")
+        dl.clicked.connect(lambda: self.win.delete_lecture(self.lid))
+        self.head.addWidget(e, 0, Qt.AlignTop)
+        self.head.addWidget(dl, 0, Qt.AlignTop)
+        v.addLayout(self.head)
+        self.banner = QFrame()
+        self.banner_lay = QHBoxLayout(self.banner)
+        self.banner_lay.setContentsMargins(14, 10, 10, 10)
+        v.addWidget(self.banner)
+
+        self.player = Player(lid)
+        v.addWidget(self.player)
+
+        tabs = QHBoxLayout()
+        tabs.setSpacing(0)
+        self.tab_btns = QButtonGroup(self)
+        for k, name in TABS:
+            b = QPushButton(name)
+            b.setObjectName("Tab")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, key=k: self.show_tab(key))
+            self.tab_btns.addButton(b)
+            b.setProperty("key", k)
+            tabs.addWidget(b)
+        tabs.addStretch(1)
+        v.addLayout(tabs)
+        v.addWidget(hline())
+        self.pane = QStackedWidget()
+        v.addWidget(self.pane, 1)
+
+        self.render_head()
+        self.show_tab(self.tab)
+        if seek is not None:
+            QTimer.singleShot(400, lambda: self.player.seek(seek))
+        QShortcut(QKeySequence(Qt.Key_Space), self, activated=self._space)
+
+    def cleanup(self):
+        self.player.stop()
+
+    def _space(self):
+        if self.tab == "cards" and hasattr(self, "_flip"):
+            self._flip()
+        elif not isinstance(QApplication.focusWidget(), QLineEdit):
+            self.player.toggle()
+
+    # ---------- 머리·상태 ----------
+    def render_head(self):
+        m = self.d["meta"]
+        self.title.setText(m["title"])
+        bits = [m.get("course") or "미분류"]
+        if m.get("lecture_no"):
+            bits.append(f"{m['lecture_no']}강")
+        if m.get("duration"):
+            bits.append(be.fmt(m["duration"]))
+        if m.get("language"):
+            bits.append(f"언어 {m['language']}")
+        self.meta.setText("  ·  ".join(bits))
+        clear(self.banner_lay)
+        st = m.get("status")
+        if st == "실패":
+            self.banner.setObjectName("BannerErr")
+            msg = label(f"처리하지 못했어요 — {m.get('error') or ''}", "Error", wrap=True)
+            self.banner_lay.addWidget(msg, 1)
+            b = IconButton("다시 만들기", "refresh")
+            b.clicked.connect(self.retry)
+            self.banner_lay.addWidget(b, 0, Qt.AlignTop)
+            self.banner.show()
+        elif st != "완료":
+            self.banner.setObjectName("Banner")
+            self.banner_lay.addWidget(Spinner(f"{st}  {m.get('progress') or 0}%" if m.get("progress") else st), 1)
+            self.banner.show()
+        else:
+            self.banner.hide()
+        self.banner.setStyleSheet("")  # objectName 반영
+
+    def retry(self):
+        m = self.d["meta"]
+        if not self.d.get("transcript"):  # 받아쓰기 전에 실패 → 처음부터
+            src = (m.get("source") or "").replace("LMS: ", "")
+            url = m.get("page_url") or (src if src.startswith("http") or "kucom" in src else "")
+            if "kucom" in url and not url.startswith("http"):
+                url = "https://" + url
+            if url:
+                try:
+                    new = be.add_url(url, title=m["title"], course=m.get("course", ""), force=True)
+                    be.delete(self.lid)
+                    self.win.refresh_list(force=True)
+                    self.win.open_lecture(new["id"])
+                    return
+                except Exception as e:  # noqa: BLE001
+                    QMessageBox.warning(self, "다시 만들지 못했어요", str(getattr(e, "detail", e)))
+                    return
+        be.regen(self.lid, "all")
+        self.reload()
+
+    def edit(self):
+        m = self.d["meta"]
+        t, ok = QInputDialog.getText(self, "강의 정보", "제목", text=m["title"])
+        if not ok:
+            return
+        c, ok = QInputDialog.getItem(self, "강의 정보", "과목", [m.get("course") or ""] + self.win.courses(), 0, True)
+        if not ok:
+            return
+        n, ok = QInputDialog.getInt(self, "강의 정보", "몇 강 (0 = 없음)", m.get("lecture_no") or 0, 0, 99)
+        if ok:
+            be.update_meta(self.lid, title=t.strip() or m["title"], course=c.strip(), lecture_no=n or None)
+            self.win.refresh_list(force=True)
+            self.reload()
+
+    def on_list_changed(self, ls):
+        m = next((x for x in ls if x["id"] == self.lid), None)
+        if m and (m.get("status") != self.d["meta"].get("status") or m.get("progress") != self.d["meta"].get("progress")):
+            self.reload(keep_pane=m.get("status") not in ("완료", "실패"))
+
+    def reload(self, keep_pane=False):
+        self.d = be.lecture(self.lid)
+        self.render_head()
+        if not keep_pane:
+            self.show_tab(self.tab)
+
+    # ---------- 탭 ----------
+    def show_tab(self, key):
+        self.tab = key
+        for b in self.tab_btns.buttons():
+            b.setChecked(b.property("key") == key)
+        old = self.pane.currentWidget()
+        w = getattr(self, f"pane_{key}")()
+        self.pane.addWidget(w)
+        self.pane.setCurrentWidget(w)
+        if old:
+            self.pane.removeWidget(old)
+            old.deleteLater()
+
+    def _wait(self, s, what, label_text):
+        busy = self.d["meta"]["status"] not in ("완료", "실패")
+        c = Card(flat=True)
+        if busy:
+            c.add(Spinner("만드는 중"))
+        else:
+            c.add(label("아직 없어요.", "Muted"))
+            b = IconButton(label_text, "sparkle", "Primary")
+            b.clicked.connect(lambda: (be.regen(self.lid, what), self.reload()))
+            c.add(row(b, "stretch"))
+        s.add(c)
+
+    def _toolbar(self, *items):
+        return row(*items, "stretch")
+
+    # 요약
+    def pane_summary(self):
+        s = Scroll(max_width=860, margins=(0, 18, 12, 30), align="left")
+        summ = (self.d.get("summary") or {}).get("markdown")
+        if summ:
+            rb = IconButton("다시 만들기", "refresh")
+            rb.clicked.connect(lambda: (be.regen(self.lid, "summary"), self.reload()))
+            cp = IconButton("복사", "copy")
+            cp.clicked.connect(lambda: (QApplication.clipboard().setText(no_emoji(summ)), cp.setText("복사됨")))
+            ex = IconButton("내보내기", "download")
+            ex.clicked.connect(lambda: save_text(self, f"{self.d['meta']['title']}-요약.md", no_emoji(summ), "마크다운 (*.md)"))
+            s.add(self._toolbar(rb, cp, ex))
+            c = Card()
+            c.lay.setContentsMargins(22, 18, 22, 18)
+            c.add(Markdown(summ))
+            s.add(c)
+        else:
+            self._wait(s, "summary", "요약 만들기")
+        secs = self.d.get("sections") or []
+        if secs:
+            s.add(label("섹션별 요약", "H2"))
+            for sec in secs:
+                c = Card()
+                c.add(row(time_btn(sec["start"], self.player.seek), label(sec["title"], "H3", wrap=True), "stretch", spacing=4))
+                c.add(label(no_emoji(sec["summary"]), wrap=True, select=True))
+                for p in sec.get("points", []):
+                    c.add(label("·  " + no_emoji(p), "Muted", wrap=True))
+                s.add(c)
+        s.end()
+        return s
+
+    # 받아쓰기
+    def pane_transcript(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 14, 0, 0)
+        tr = self.d.get("transcript")
+        if not tr:
+            s = Scroll(margins=(0, 0, 0, 0), align="left")
+            self._wait(s, "all", "다시 만들기")
+            s.end()
+            v.addWidget(s)
+            return w
+        ko = self.d.get("transcript_ko")
+        foreign = self.d["meta"].get("language") not in (None, "ko")
+        mode = getattr(self, "_trmode", "both" if ko else "orig")
+        bar = [IconButton("TXT", "download"), IconButton("JSON", "download")]
+        bar[0].clicked.connect(lambda: save_text(self, f"{self.d['meta']['title']}.txt", "\n".join(f"{be.fmt(x['start'])} {x['text']}" for x in tr)))
+        bar[1].clicked.connect(lambda: save_text(self, f"{self.d['meta']['title']}.json", json.dumps(
+            {"title": self.d["meta"]["title"], "items": [{"time": be.fmt(x["start"]), **x} for x in tr]}, ensure_ascii=False, indent=1), "JSON (*.json)"))
+        if foreign:
+            if ko:
+                for k, n in (("orig", "원문"), ("both", "같이"), ("ko", "번역")):
+                    b = QPushButton(n)
+                    b.setObjectName("Toggle")
+                    b.setCheckable(True)
+                    b.setChecked(mode == k)
+                    b.clicked.connect(lambda _=False, kk=k: (setattr(self, "_trmode", kk), self.show_tab("transcript")))
+                    bar.append(b)
+            else:
+                t = IconButton("한국어로 번역", "globe", "Primary")
+                t.clicked.connect(lambda: (be.regen(self.lid, "translate"), self.reload()))
+                bar.append(t)
+        v.addLayout(self._toolbar(*bar))
+        lst = QListWidget()
+        lst.setWordWrap(True)
+        lst.setSpacing(1)
+        lst.setVerticalScrollMode(QListWidget.ScrollPerPixel)
+        for i, x in enumerate(tr):
+            k = ko[i]["text"] if ko and i < len(ko) else None
+            main = k if mode == "ko" and k else x["text"]
+            sub = f"\n{k}" if mode == "both" and k else ""
+            it = QListWidgetItem(f"{be.fmt(x['start'])}    {main}{sub}")
+            it.setData(Qt.UserRole, x["start"])
+            lst.addItem(it)
+        lst.itemClicked.connect(lambda it: self.player.seek(it.data(Qt.UserRole)))
+        starts = [x["start"] for x in tr]
+
+        def follow(ms):
+            t = ms / 1000
+            i = max(0, sum(1 for s0 in starts if s0 <= t) - 1)
+            if lst.currentRow() != i:
+                lst.setCurrentRow(i)
+                lst.scrollToItem(lst.item(i), QListWidget.PositionAtCenter)
+        self.player.p.positionChanged.connect(follow)
+
+        def unhook():
+            try:
+                self.player.p.positionChanged.disconnect(follow)
+            except (RuntimeError, TypeError):
+                pass  # 플레이어가 먼저 사라진 경우
+        lst.destroyed.connect(unhook)
+        v.addWidget(lst, 1)
+        return w
+
+    # 개념
+    def pane_concepts(self):
+        s = Scroll(max_width=860, margins=(0, 18, 12, 30), align="left")
+        cs = self.d.get("concepts")
+        if not cs:
+            self._wait(s, "concepts", "개념 정리하기")
+            s.end()
+            return s
+        marks = (self.d.get("marks") or {}).get("concepts", {})
+        deep = self.d.get("deeper") or {}
+        flt = QComboBox()
+        for k, n in (("all", f"전체 {len(cs)}"), ("confused", f"헷갈려요 {sum(1 for c in cs if marks.get(c['term']) == 'confused')}"),
+                     ("known", f"외웠어요 {sum(1 for c in cs if marks.get(c['term']) == 'known')}"), ("none", "표시 안 함")):
+            flt.addItem(n, k)
+        flt.setCurrentIndex(max(0, flt.findData(getattr(self, "_cflt", "all"))))
+        flt.currentIndexChanged.connect(lambda: (setattr(self, "_cflt", flt.currentData()), self.show_tab("concepts")))
+        rb = IconButton("다시 정리", "refresh")
+        rb.clicked.connect(lambda: (be.regen(self.lid, "concepts"), self.reload()))
+        s.add(self._toolbar(flt, rb))
+        f = getattr(self, "_cflt", "all")
+        for c in sorted(cs, key=lambda x: -x.get("importance", 2)):
+            mk = marks.get(c["term"])
+            if f != "all" and not (mk == f or (f == "none" and not mk)):
+                continue
+            card = Card()
+            dots = "".join("●" if i < c.get("importance", 2) else "○" for i in range(3))
+            imp = label(dots, "Faint")
+            imp.setStyleSheet(f"color:{T['accent']}; letter-spacing:2px;")
+            card.add(row(label(c["term"], "H2", wrap=True), "stretch", imp, time_btn(c.get("time", 0), self.player.seek) if c.get("time") else "stretch"))
+            card.add(label(no_emoji(c["definition"]), wrap=True, select=True))
+            if c["term"] in deep:
+                box = Card(flat=True)
+                for k, val in deep[c["term"]].items():
+                    if k != "time" and val:
+                        box.add(row(label(k, "TagAccent"), label(no_emoji(val), wrap=True, select=True), stretch_last=False))
+                card.add(box)
+            btns = []
+            for val, name in (("confused", "헷갈려요"), ("known", "외웠어요")):
+                b = QPushButton(name)
+                b.setObjectName("Toggle")
+                b.setCheckable(True)
+                b.setChecked(mk == val)
+                b.clicked.connect(lambda on, t=c["term"], vv=val: (be.mark(self.lid, "concepts", t, vv if on else None), self.reload()))
+                btns.append(b)
+            dp = IconButton("더 깊게 파고들기", "layers")
+
+            def go_deep(_=False, t=c["term"], b=dp):
+                b.setEnabled(False)
+                b.setText("강의에서 찾는 중…")
+                be.run(be.deeper, self.lid, t, on_done=lambda *_: self.reload(), on_error=lambda m: (QMessageBox.warning(self, "실패", m), self.reload()))
+            dp.clicked.connect(go_deep)
+            ask = IconButton("AI에게 물어보기", "chat")
+            ask.clicked.connect(lambda _=False, t=c["term"]: self.ask_about(f"'{t}'를 쉽게 설명해줘. 강의에서 어떤 맥락으로 나왔어?"))
+            card.add(row(*btns, dp, ask, "stretch"))
+            s.add(card)
+        s.end()
+        return s
+
+    def ask_about(self, text):
+        self._prefill = text
+        self.show_tab("ask")
+
+    # 퀴즈
+    def pane_quiz(self):
+        s = Scroll(max_width=820, margins=(0, 18, 12, 30), align="left")
+        sets = self.d.get("quiz") or []
+        diff = QComboBox()
+        diff.addItems(["쉬움", "보통", "어려움"])
+        diff.setCurrentIndex(1)
+        new = IconButton("새로 만들기", "plus", "Primary")
+        new.clicked.connect(lambda: (be.new_quiz(self.lid, diff.currentText()), setattr(self, "quiz_set", None), self.reload()))
+        if not sets:
+            busy = self.d["meta"]["status"] not in ("완료", "실패")
+            s.add(Spinner("만드는 중") if busy else self._toolbar(label("퀴즈가 없어요.", "Muted"), diff, new))
+            s.end()
+            return s
+        idx = len(sets) - 1 if self.quiz_set is None else min(self.quiz_set, len(sets) - 1)
+        sel = QComboBox()
+        for i, x in enumerate(sets):
+            sel.addItem(("" if i == len(sets) - 1 else "지난 퀴즈 · ") + f"{x['name']} ({len(x['questions'])}문제)", i)
+        sel.setCurrentIndex(idx)
+        sel.currentIndexChanged.connect(lambda i: (setattr(self, "quiz_set", i), self.show_tab("quiz")))
+        s.add(self._toolbar(sel, diff, new))
+        qs = sets[idx]["questions"]
+        only = getattr(self, "_retake", None)
+        if only:
+            qs = [q for q in qs if q["question"] in only]
+        self._results = {}
+        score = label("", "Muted")
+        retake = IconButton("", "repeat")
+        retake.hide()
+        restart = IconButton("처음부터 다시", "refresh")
+        restart.clicked.connect(lambda: (setattr(self, "_retake", None), self.show_tab("quiz")))
+        retake.clicked.connect(lambda: (setattr(self, "_retake", [k for k, v in self._results.items() if v != "right"]), self.show_tab("quiz")))
+        s.add(self._toolbar(score, retake, restart))
+
+        def update_score():
+            vals = list(self._results.values())
+            right = vals.count("right")
+            g = vals.count("guessed")
+            score.setText(f"{len(vals)}문제 중 {right}개 확실히 맞음" + (f" · 찍어서 맞음 {g}" if g else ""))
+            n = sum(1 for v in vals if v != "right")
+            retake.setVisible(n > 0)
+            retake.setText(f"틀리거나 찍은 {n}문제 다시 풀기")
+
+        for i, q in enumerate(qs):
+            s.add(self._question(i, q, update_score))
+        s.end()
+        return s
+
+    def _question(self, i, q, on_result):
+        c = Card()
+        c.add(row(label(TYPE_LABEL.get(q["type"], "문제"), "TagAccent"), label(f"{i + 1}. {q['question']}", "H3", wrap=True), stretch_last=False))
+        exp = QWidget()
+        ev = QVBoxLayout(exp)
+        ev.setContentsMargins(0, 6, 0, 0)
+        exp.hide()
+        state = {"correct": None, "conf": None}
+        ans_text = (q["choices"][q["answer"]] if q["type"] in ("mc", "ox") else q["answer"])
+
+        def save():
+            v = "right" if state["correct"] and state["conf"] != "guess" else ("guessed" if state["correct"] else "wrong")
+            self._results[q["question"]] = v
+            be.mark(q.get("lecture_id") or self.lid, "quiz", q["question"], v)
+            on_result()
+
+        def reveal(correct, mine=""):
+            state["correct"] = correct
+            res = label(("맞았어요" if correct else "틀렸어요") + (f" — 내 답: {mine}" if mine else ""), "Ok" if correct else "Error")
+            ev.addWidget(res)
+            if not correct and q["type"] in ("short", "blank"):
+                ok = QPushButton("내 답도 맞아요")
+                ok.clicked.connect(lambda: (state.update(correct=True), res.setText("맞음으로 처리했어요"), ok.hide(), save()))
+                ev.addWidget(ok)
+            ev.addWidget(label(f"정답: {ans_text}", "H3", wrap=True))
+            ev.addWidget(label(no_emoji(q.get("explanation", "")), "Muted", wrap=True))
+            conf = [QPushButton(t) for t in ("확실해요", "애매해요", "찍었어요")]
+            grp = QButtonGroup(exp)
+            for b, key in zip(conf, ("sure", "unsure", "guess")):
+                b.setObjectName("Toggle")
+                b.setCheckable(True)
+                grp.addButton(b)
+                b.clicked.connect(lambda _=False, k=key: (state.update(conf=k), save()))
+            extra = []
+            if q.get("time"):
+                extra.append(time_btn(q["time"], self.player.seek, f"강의 근거 {be.fmt(q['time'])}"))
+            ask = IconButton("AI에게 물어보기", "chat")
+            ask.clicked.connect(lambda: self.ask_about(f"이 문제를 설명해줘: \"{q['question']}\""))
+            ev.addLayout(row(label("얼마나 확실했나요?", "Faint"), *conf, *extra, ask, "stretch"))
+            exp.show()
+            save()
+
+        if q["type"] in ("mc", "ox"):
+            box = QHBoxLayout() if q["type"] == "ox" else QVBoxLayout()
+            btns = []
+            for j, ch in enumerate(q["choices"]):
+                b = QPushButton(ch if q["type"] == "ox" else f"{NUM[j] if j < len(NUM) else j + 1}  {ch}")
+                b.setObjectName("Choice")
+                b.setCursor(Qt.PointingHandCursor)
+                if q["type"] == "ox":
+                    b.setMinimumHeight(44)
+                    b.setStyleSheet("font-size:18px; font-weight:600; text-align:center;")
+                btns.append(b)
+                box.addWidget(b)
+
+                def pick(_=False, jj=j):
+                    if state["correct"] is not None:
+                        return
+                    for k, bb in enumerate(btns):
+                        bb.setProperty("state", "right" if k == q["answer"] else ("wrong" if k == jj else ""))
+                        bb.style().unpolish(bb)
+                        bb.style().polish(bb)
+                    reveal(jj == q["answer"])
+                b.clicked.connect(pick)
+            c.add(box)
+        else:
+            inp = QLineEdit()
+            inp.setPlaceholderText("빈칸에 들어갈 말" if q["type"] == "blank" else "답을 적어보세요")
+            go = QPushButton("채점")
+            norm = lambda x: re.sub(r"[\s.,·'\"()]", "", str(x)).lower()  # noqa: E731
+
+            def grade():
+                if state["correct"] is not None:
+                    return
+                val = inp.text().strip()
+                ok = bool(val) and (norm(ans_text) in norm(val) or norm(val) in norm(ans_text))
+                reveal(ok, val or "(비움)")
+            go.clicked.connect(grade)
+            inp.returnPressed.connect(grade)
+            c.add(row(inp, go))
+        c.add(exp)
+        return c
+
+    # 플래시카드
+    def pane_cards(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 18, 0, 20)
+        marks = (self.d.get("marks") or {}).get("concepts", {})
+        src = getattr(self, "_csrc", "concept")
+        only_conf = getattr(self, "_conly", False)
+        cards = ([{"front": c["term"], "back": c["definition"], "time": c.get("time"), "term": c["term"]} for c in (self.d.get("concepts") or [])]
+                 if src == "concept" else (self.d.get("flashcards") or []))
+        if only_conf:
+            cards = [c for c in cards if c.get("term") and marks.get(c["term"]) == "confused"]
+        sel = QComboBox()
+        sel.addItem("개념 카드", "concept")
+        sel.addItem("플래시카드", "flash")
+        sel.setCurrentIndex(0 if src == "concept" else 1)
+        sel.currentIndexChanged.connect(lambda: (setattr(self, "_csrc", sel.currentData()), self.show_tab("cards")))
+        oc = QPushButton("헷갈려요만")
+        oc.setObjectName("Toggle")
+        oc.setCheckable(True)
+        oc.setChecked(only_conf)
+        oc.toggled.connect(lambda on: (setattr(self, "_conly", on), self.show_tab("cards")))
+        shuf = IconButton("섞기", "shuffle")
+        ex = IconButton("Anki·Quizlet", "download")
+        ex.clicked.connect(lambda: save_text(self, f"{self.d['meta']['title']}-cards.txt",
+                                             "#separator:tab\n#html:true\n" + "\n".join(f"{c['front']}\t{c['back']}".replace("\n", "<br>") for c in cards)))
+        v.addLayout(self._toolbar(sel, oc, shuf, ex))
+        if not cards:
+            v.addWidget(label("카드가 없어요.", "Muted"))
+            v.addStretch(1)
+            return w
+        st = {"i": 0, "back": False, "order": list(range(len(cards))), "known": set()}
+        face = QPushButton()
+        face.setCursor(Qt.PointingHandCursor)
+        face.setMinimumHeight(280)
+        face.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        info = label("", "Muted")
+        know = QPushButton("외웠어요")
+
+        def draw():
+            c = cards[st["order"][st["i"]]]
+            txt = c["back"] if st["back"] else c["front"]
+            face.setText(self._wrap(no_emoji(txt), 44))
+            face.setStyleSheet(f"QPushButton{{background:{T['surface2'] if st['back'] else T['surface']}; border:1px solid {T['line2']};"
+                               f"border-radius:12px; font-size:{16 if st['back'] else 22}px; font-weight:{400 if st['back'] else 600}; padding:24px;}}")
+            info.setText(f"{st['i'] + 1} / {len(cards)}  ·  외움 {len(st['known'])}  ·  스페이스: 뒤집기, ← →: 이동")
+            know.setText("외움 ✓" if st["order"][st["i"]] in st["known"] else "외웠어요")
+
+        def flip():
+            st["back"] = not st["back"]
+            draw()
+
+        def move(d):
+            st["i"] = (st["i"] + d) % len(cards)
+            st["back"] = False
+            draw()
+
+        def toggle_know():
+            k = st["order"][st["i"]]
+            st["known"].symmetric_difference_update({k})
+            c = cards[k]
+            if c.get("term"):
+                be.mark(self.lid, "concepts", c["term"], "known" if k in st["known"] else None)
+            move(1)
+
+        def shuffle():
+            random.shuffle(st["order"])
+            st["i"] = 0
+            st["back"] = False
+            draw()
+        self._flip = flip
+        face.clicked.connect(flip)
+        shuf.clicked.connect(shuffle)
+        know.clicked.connect(toggle_know)
+        prev, nxt = IconButton("", "left"), IconButton("", "right")
+        prev.clicked.connect(lambda: move(-1))
+        nxt.clicked.connect(lambda: move(1))
+        QShortcut(QKeySequence(Qt.Key_Left), w, activated=lambda: move(-1))
+        QShortcut(QKeySequence(Qt.Key_Right), w, activated=lambda: move(1))
+        v.addWidget(face, 1)
+        v.addLayout(row("stretch", prev, info, nxt, know, "stretch"))
+        draw()
+        return w
+
+    @staticmethod
+    def _wrap(t, n):
+        out = []
+        for para in t.split("\n"):
+            while len(para) > n:
+                cut = para.rfind(" ", 0, n)
+                cut = cut if cut > n // 2 else n
+                out.append(para[:cut])
+                para = para[cut:].lstrip()
+            out.append(para)
+        return "\n".join(out)
+
+    # 마인드맵
+    def pane_mindmap(self):
+        from .mindmap import MindMap
+
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 14, 0, 16)
+        md = (self.d.get("mindmap") or {}).get("markdown")
+        if not md:
+            s = Scroll(margins=(0, 0, 0, 0), align="left")
+            self._wait(s, "mindmap", "마인드맵 만들기")
+            s.end()
+            v.addWidget(s)
+            return w
+        mm = MindMap(md)
+        rb = IconButton("다시 만들기", "refresh")
+        rb.clicked.connect(lambda: (be.regen(self.lid, "mindmap"), self.reload()))
+        v.addLayout(self._toolbar(rb, tool("zoomin", "확대", lambda: mm.zoom(1.2)), tool("zoomout", "축소", lambda: mm.zoom(1 / 1.2)),
+                                  tool("fit", "전체 보기", mm.fit), tool("expand", "모두 펼치기", lambda: mm.set_all(False)),
+                                  tool("collapse", "모두 접기", lambda: mm.set_all(True)), label("노드를 누르면 접기·펼치기, 휠로 확대, 끌어서 이동", "Faint")))
+        frame = QFrame()
+        frame.setObjectName("Card")
+        fl = QVBoxLayout(frame)
+        fl.setContentsMargins(1, 1, 1, 1)
+        fl.addWidget(mm)
+        v.addWidget(frame, 1)
+        return w
+
+    # 질문하기
+    def pane_ask(self):
+        return AskPane(self, [self.lid], self.chat, getattr(self, "_prefill", ""), self.player.seek)
+
+    # 강의자료·필기
+    def pane_materials(self):
+        s = Scroll(max_width=900, margins=(0, 18, 12, 30), align="left")
+        intro = Card(flat=True)
+        intro.add(label("강의자료(PDF·PPT·Word)를 올리면 질문하기 검색과 요약에 같이 쓰여요.\n"
+                        "PDF·PPT는 '손글씨 필기 만들기'로 슬라이드마다 교수님 설명을 찾아 여백에 손글씨 메모·형광펜·밑줄을 그려줘요.", "Muted", wrap=True))
+        up = IconButton("자료 올리기", "plus", "Primary")
+
+        def upload():
+            p, _ = QFileDialog.getOpenFileName(self, "강의자료 선택", "", "강의자료 (*.pdf *.pptx *.ppt *.docx *.txt *.md)")
+            if p:
+                try:
+                    be.add_material(self.lid, p)
+                except Exception as e:  # noqa: BLE001
+                    QMessageBox.warning(self, "올리지 못했어요", str(e))
+                self.reload()
+        up.clicked.connect(upload)
+        intro.add(row(up, "stretch"))
+        s.add(intro)
+        hn = self.d.get("handnotes")
+        for m in self.d.get("materials") or []:
+            c = Card()
+            can = bool(re.search(r"\.(pdf|pptx?)$", m["file"], re.I))
+            mine = hn if hn and hn.get("file") == m["file"] else None
+            btns = []
+            if can:
+                b = IconButton("필기 다시 만들기" if mine else "손글씨 필기 만들기", "pen", None if mine else "Primary")
+                b.clicked.connect(lambda _=False, f=m["file"]: (be.handnotes(self.lid, f), self.reload()))
+                btns.append(b)
+            c.add(row(label(m["file"], "H3"), label(f"{len(m['pages'])}쪽", "Faint"), "stretch", *btns))
+            if mine:
+                path = be.material_path(self.lid, mine["out"])
+                op = IconButton("PDF 앱으로 열기", "file")
+                op.clicked.connect(lambda _=False, p=path: QDesktopServices.openUrl(QUrl.fromLocalFile(str(p))))
+                sv = IconButton("다른 이름으로 저장", "download")
+
+                def save_pdf(_=False, p=path):
+                    out, _ = QFileDialog.getSaveFileName(self, "필기 노트 저장", p.name, "PDF (*.pdf)")
+                    if out:
+                        Path(out).write_bytes(p.read_bytes())
+                sv.clicked.connect(save_pdf)
+                c.add(row(op, sv, "stretch"))
+                c.add(pdf_view(path, 560))
+            s.add(c)
+        s.end()
+        return s
+
+
+def pdf_view(path, height=520):
+    from PySide6.QtPdf import QPdfDocument
+    from PySide6.QtPdfWidgets import QPdfView
+
+    view = QPdfView()
+    doc = QPdfDocument(view)
+    doc.load(str(path))
+    view.setDocument(doc)
+    view.setPageMode(QPdfView.PageMode.MultiPage)
+    view.setZoomMode(QPdfView.ZoomMode.FitToWidth)
+    view.setMinimumHeight(height)
+    view.setStyleSheet(f"background:{T['surface2']}; border-radius:8px;")
+    return view
+
+
+class AskPane(QWidget):
+    """질문하기 (한 강의 또는 여러 강의 범위)."""
+
+    def __init__(self, owner, ids, hist, prefill="", seek=None):
+        super().__init__()
+        self.owner, self.ids, self.hist, self.seek_cb = owner, ids, hist, seek
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 14, 0, 16)
+        self.scroll = Scroll(max_width=820, margins=(0, 0, 0, 0), align="left")
+        v.addWidget(self.scroll, 1)
+        self.inp = QLineEdit(prefill)
+        self.inp.setPlaceholderText("강의 내용에 대해 물어보세요 — 답에 근거 시간이 붙어요")
+        send = IconButton("보내기", "chat", "Primary")
+        send.clicked.connect(self.send)
+        self.inp.returnPressed.connect(self.send)
+        v.addLayout(row(self.inp, send))
+        self.draw()
+
+    def draw(self):
+        clear(self.scroll.body)
+        if not self.hist:
+            self.scroll.add(label("예: \"이번 강의에서 제일 중요한 개념 3개가 뭐야?\"", "Muted"))
+        for m in self.hist:
+            c = Card(flat=m["role"] == "user")
+            if m["role"] == "user":
+                c.add(label(m["content"], wrap=True, select=True))
+            elif m.get("pending"):
+                c.add(Spinner("강의에서 찾는 중"))
+            else:
+                c.add(Markdown(m["content"]))
+                if m.get("sources"):
+                    srcs = []
+                    for sdoc in m["sources"]:
+                        b = QPushButton(f"[{sdoc['n']}] {sdoc['label']}")
+                        b.setObjectName("Ghost")
+                        b.setToolTip(sdoc.get("text", ""))
+                        b.setStyleSheet(f"color:{T['accent']}; font-size:12px;")
+                        if sdoc.get("kind") == "transcript":
+                            b.clicked.connect(lambda _=False, sd=sdoc: self.jump(sd))
+                        srcs.append(b)
+                    c.add(row(*srcs, "stretch", spacing=2))
+            self.scroll.add(c)
+        self.scroll.end()
+        QTimer.singleShot(50, lambda: self.scroll.verticalScrollBar().setValue(self.scroll.verticalScrollBar().maximum()))
+
+    def jump(self, sd):
+        if self.seek_cb and sd.get("lecture_id") in self.ids and len(self.ids) == 1:
+            self.seek_cb(sd["time"])
+        else:
+            self.owner.win.open_lecture(sd["lecture_id"], tab="transcript", seek=sd["time"])
+
+    def send(self):
+        q = self.inp.text().strip()
+        if not q or (self.hist and self.hist[-1].get("pending")):
+            return
+        self.inp.clear()
+        history = [{"role": h["role"], "content": h["content"]} for h in self.hist if not h.get("pending")]
+        self.hist.append({"role": "user", "content": q})
+        self.hist.append({"role": "assistant", "content": "", "pending": True})
+        self.draw()
+
+        def done(r):
+            self.hist[-1] = {"role": "assistant", "content": r["answer"], "sources": r["sources"]}
+            self.draw()
+
+        def err(msg):
+            self.hist[-1] = {"role": "assistant", "content": "답하지 못했어요: " + msg}
+            self.draw()
+        be.run(be.ask, self.ids, q, history, on_done=done, on_error=err)

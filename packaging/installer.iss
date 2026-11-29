@@ -1,6 +1,6 @@
-; 로컬 강의노트 설치 프로그램 (Inno Setup 6) — 빌드: packaging\build.bat
+﻿; 로컬 강의노트 설치 프로그램 (Inno Setup 6) — 빌드: packaging\build.bat
 #define AppName "로컬 강의노트"
-#define AppVersion "0.6.0"
+#define AppVersion "0.7.0"
 #define AppExe "LocalLectureNote.exe"
 #ifndef DistDir
   #define DistDir GetEnv("USERPROFILE") + "\.lecturenote\build\dist\LocalLectureNote"
@@ -41,7 +41,6 @@ Source: "..\extension\*"; DestDir: "{localappdata}\LocalLectureNote\extension"; 
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
-Name: "{autoprograms}\{#AppName} 처음 설정"; Filename: "http://127.0.0.1:8765/#setup"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Registry]
@@ -79,3 +78,4 @@ begin
               mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
       DelTree(ExpandConstant('{localappdata}\LocalLectureNote'), True, True, True);
 end;
+

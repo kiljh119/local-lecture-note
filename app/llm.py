@@ -51,7 +51,9 @@ def ask(system, user, **kw):
 
 def _extract_json(text):
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.M)
-    for opener, closer in (("[", "]"), ("{", "}")):
+    first = min((i for i in (text.find("["), text.find("{")) if i != -1), default=-1)
+    order = (("{", "}"), ("[", "]")) if first != -1 and text[first] == "{" else (("[", "]"), ("{", "}"))
+    for opener, closer in order:
         s, e = text.find(opener), text.rfind(closer)
         if s != -1 and e > s:
             cand = text[s : e + 1]
@@ -62,8 +64,31 @@ def _extract_json(text):
                 try:
                     return json.loads(re.sub(r",\s*([\]}])", r"\1", cand))
                 except json.JSONDecodeError:
-                    continue
+                    pass
+        if opener == "[" and text.lstrip().startswith("["):
+            salvaged = _salvage_array(text)  # 배열이 중간에 끊긴 경우 (객체 하나로 오인하기 전에)
+            if salvaged:
+                return salvaged
     raise LLMError("JSON 파싱 실패: " + text[:200])
+
+
+def _salvage_array(text):
+    """출력이 길이 제한에 걸려 중간에 끊긴 JSON 배열에서, 끝까지 완성된 객체들만 건져요."""
+    s = text.find("[")
+    if s == -1:
+        return None
+    dec, i, items = json.JSONDecoder(), s + 1, []
+    while i < len(text):
+        while i < len(text) and text[i] in " \r\n\t,":
+            i += 1
+        if i >= len(text) or text[i] != "{":
+            break
+        try:
+            obj, i = dec.raw_decode(text, i)
+        except json.JSONDecodeError:
+            break  # 여기서 끊김 → 앞까지만
+        items.append(obj)
+    return items or None
 
 
 def ask_json(system, user, retries=2, **kw):

@@ -62,13 +62,21 @@ def make_sections(lid, progress=None):
     for i, ch in enumerate(chunks):
         if progress:
             progress(f"섹션 나누는 중 ({i + 1}/{len(chunks)})")
-        res = llm.ask_json(
-            SYS,
-            "다음은 강의 받아쓰기의 일부입니다. 각 줄 앞의 [mm:ss]는 시간입니다.\n"
-            "내용 흐름에 따라 1~4개의 섹션으로 나누고, 각 섹션마다 시작 시간, 제목, 3~5문장 요약, 핵심 포인트 2~4개를 만드세요.\n"
-            '형식: [{"start":"mm:ss","title":"...","summary":"...","points":["...","..."]}]\n\n' + as_lines(ch),
-            max_tokens=2000,
-        )
+        try:
+            res = llm.ask_json(
+                SYS,
+                "다음은 강의 받아쓰기의 일부입니다. 각 줄 앞의 [mm:ss]는 시간입니다.\n"
+                "내용 흐름에 따라 1~4개의 섹션으로 나누고, 각 섹션마다 시작 시간, 제목, 2~4문장 요약, 핵심 포인트 2~4개를 만드세요.\n"
+                "요약과 포인트는 간결하게 쓰세요.\n"
+                '형식: [{"start":"mm:ss","title":"...","summary":"...","points":["...","..."]}]\n\n' + as_lines(ch),
+                max_tokens=3500,
+            )
+        except llm.LLMError as e:
+            # 이 구간만 실패해도 강의 전체가 실패하지 않게: 받아쓰기 앞부분으로 기본 섹션을 만들어요
+            print(f"[study] 섹션 {i + 1} 실패, 기본 섹션으로 대체: {e}")
+            body = " ".join(s["text"] for s in ch)
+            res = [{"start": fmt_time(ch[0]["start"]), "title": f"{fmt_time(ch[0]['start'])}부터의 내용",
+                    "summary": body[:300] + ("…" if len(body) > 300 else ""), "points": []}]
         if isinstance(res, dict):
             res = res.get("sections", [res])
         for s in res:
