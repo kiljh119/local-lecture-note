@@ -168,7 +168,7 @@ async function renderNow(box) {
   else if (!L) { sub = [len, "이 컴퓨터에서 받아써요"].filter(Boolean).join(" · "); actions = `<button class="primary" data-act="start">${ic("pen")}전사</button>${cur.kind === "youtube" ? `<button data-act="record">${ic("play")}재생하며 받아쓰기</button>` : ""}`; }
   else if (L.status === "완료") { sub = `전사 완료 · ${new Date(L.created * 1000).toLocaleDateString("ko-KR")}`; actions = `<button class="primary" data-act="open">결과 보기</button><button data-act="restart">${ic("refresh")}다시</button>`; }
   else if (L.status === "실패") { sub = `<span class="warn-text">전사하지 못했어요: ${esc((L.error || "").slice(0, 80))}</span>`; actions = `<button class="primary" data-act="restart">다시 시도</button>${cur.kind === "youtube" ? `<button data-act="record">재생하며 받아쓰기</button>` : ""}`; }
-  else { sub = L.status === "대기 중" ? "순서를 기다리는 중" : `${esc(L.status)} · ${L.progress || 0}% · 탭을 닫아도 계속돼요`; progress = L.progress || 0; actions = `<button data-act="open">사이트에서 보기</button>`; }
+  else { sub = L.status === "대기 중" ? "순서를 기다리는 중" : `${esc(L.status)}${L.progress != null ? ` · ${L.progress}%` : ""} · 탭을 닫아도 계속돼요`; progress = L.progress ?? null; actions = `<button data-act="open">사이트에서 보기</button>`; }
   box.innerHTML = `<div class="eyebrow">지금 보는 강의</div><div class="card now"><div class="badge-ic">${ic(cur.kind === "youtube" ? "play" : "book")}</div><div class="grow">
     <div class="title">${esc(L?.title || cur.title)}</div><div class="muted">${sub}</div>
     ${progress != null ? `<div class="progress"><i style="width:${progress}%"></i></div>` : ""}
@@ -214,7 +214,7 @@ async function renderHome() {
     const ls = r.data.sort((a, b) => b.created - a.created).slice(0, 5);
     $("#recent").innerHTML = ls.length ? `<div class="list">${ls.map((l) => `<div class="item" data-lid="${l.id}" style="cursor:pointer"><div class="grow"><div class="title">${esc(l.title)}</div>
       <div class="muted">${esc(l.course || "")}${l.duration ? " · " + fmtMin(l.duration) : ""}</div></div>
-      ${l.status === "완료" ? `<span class="tag ok">완료</span>` : l.status === "실패" ? `<span class="tag warn">실패</span>` : `<span class="tag">${l.progress || 0}%</span>`}</div>`).join("")}</div>` : `<div class="muted">아직 받아쓴 강의가 없어요</div>`;
+      ${l.status === "완료" ? `<span class="tag ok">완료</span>` : l.status === "실패" ? `<span class="tag warn">실패</span>` : `<span class="tag">${l.progress != null ? l.progress + "%" : "만드는 중"}</span>`}</div>`).join("")}</div>` : `<div class="muted">아직 받아쓴 강의가 없어요</div>`;
     document.querySelectorAll("[data-lid]").forEach((el) => (el.onclick = () => openInApp(`/?open=${el.dataset.lid}`)));
   });
   const drawDue = ({ items }) => {

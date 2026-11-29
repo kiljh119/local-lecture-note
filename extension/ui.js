@@ -133,7 +133,7 @@ LN.render = function (btn, info, actions) {
       buttons: [{ label: "다시 시도", primary: true, onClick: actions.restart }, ...(actions.record ? [{ label: "재생하며 받아쓰기", onClick: actions.record }] : [])] });
   }
   const waiting = L.status === "대기 중";
-  return btn.set({ title: L.title, icon: "refresh", progress: L.progress || 0,
-    sub: waiting ? "순서를 기다리는 중" : `${L.status} · ${L.progress || 0}% · 탭을 닫아도 계속돼요`,
+  return btn.set({ title: L.title, icon: "refresh", progress: L.progress ?? null,
+    sub: waiting ? "순서를 기다리는 중" : `${L.status}${L.progress != null ? ` · ${L.progress}%` : ""} · 탭을 닫아도 계속돼요`,
     buttons: [{ label: "사이트에서 보기", onClick: actions.open }] });
 };

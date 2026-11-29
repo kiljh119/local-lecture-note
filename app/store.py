@@ -1,6 +1,7 @@
 """강의 데이터를 data/lectures/<id>/ 폴더에 JSON으로 저장해요."""
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -79,6 +80,13 @@ def update_meta(lid, **kw):
         m.update(kw)
         write(lid, "meta", m)
         return m
+
+
+def set_stage(lid, status):
+    """단계 이름과 진행률을 같이: '번역 중 (7/24)' → 29%. 개수가 없는 단계는 진행률을 비워요(이전 단계의 100%가 남지 않게)."""
+    m = re.search(r"\((\d+)\s*/\s*(\d+)\)", status or "")
+    pct = min(99, int(int(m.group(1)) / max(1, int(m.group(2))) * 100)) if m else None
+    return update_meta(lid, status=status, progress=pct)
 
 
 def create(title, course="", source="", lecture_no=None):

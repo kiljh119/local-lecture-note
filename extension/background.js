@@ -41,7 +41,7 @@ function badgeFor(tabId, L) {
   if (!L) return badge(tabId, "");
   if (L.status === "완료") { badge(tabId, "✓", "#2f6f5e"); setTimeout(() => badge(tabId, ""), 60000); }
   else if (L.status === "실패") badge(tabId, "!", "#b4532a");
-  else badge(tabId, `${L.progress || 0}%`, "#2f6f5e");
+  else badge(tabId, L.progress != null ? `${L.progress}%` : "…", "#2f6f5e");
 }
 
 const detected = {}; // tabId → 감지된 강의

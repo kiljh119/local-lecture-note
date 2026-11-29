@@ -220,7 +220,7 @@ class MainWindow(QMainWindow):
             for m in items:
                 st = m.get("status")
                 done = st == "완료"
-                sub = be.fmt(m["duration"]) if done and m.get("duration") else ("실패" if st == "실패" else f"{st} {m.get('progress') or 0}%")
+                sub = be.fmt(m["duration"]) if done and m.get("duration") else ("실패" if st == "실패" else (f"{st} {m['progress']}%" if m.get('progress') is not None else st))
                 title = (f"{m['lecture_no']}강 · " if m.get("lecture_no") else "") + m["title"]
                 it = QTreeWidgetItem([f"{title}\n{sub}"])
                 it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)

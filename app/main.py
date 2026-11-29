@@ -70,13 +70,13 @@ def _process(lid, media_path=None, url=None, language=None, media_url=None, time
         store.update_meta(lid, media_url=media_url)
     src = media_url or media_path
     ingest.transcribe(lid, src, language, time_scale)
-    store.update_meta(lid, status="학습자료 만드는 중")
-    study.generate_all(lid, lambda s: store.update_meta(lid, status=s))
+    store.set_stage(lid, "학습자료 만드는 중")
+    study.generate_all(lid, lambda s: store.set_stage(lid, s))
     store.update_meta(lid, status="완료", progress=100)
 
 
 def _progress(lid):
-    return lambda s: store.update_meta(lid, status=s)
+    return lambda s: store.set_stage(lid, s)
 
 
 # ---------- 강의 ----------
@@ -472,7 +472,7 @@ def handnotes(lid: str, body: HandIn):
     """강의자료(PDF·PPT)에 손글씨 필기를 입혀요."""
     def run(lid):
         store.update_meta(lid, status="필기 준비 중", error=None)
-        notes.make_handnotes(lid, Path(body.file).name, lambda s: store.update_meta(lid, status=s))
+        notes.make_handnotes(lid, Path(body.file).name, lambda s: store.set_stage(lid, s))
         store.update_meta(lid, status="완료")
 
     jobs.put((run, (lid,)))
@@ -486,7 +486,7 @@ def papernotes(lid: str):
 
     def run(lid):
         store.update_meta(lid, status="필기 준비 중", error=None)
-        paper.make_papernotes(lid, lambda s: store.update_meta(lid, status=s))
+        paper.make_papernotes(lid, lambda s: store.set_stage(lid, s))
         store.update_meta(lid, status="완료")
 
     jobs.put((run, (lid,)))
