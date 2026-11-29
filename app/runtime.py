@@ -72,13 +72,36 @@ def hardware():
     except Exception:  # noqa: BLE001
         pass
     if not info["gpu"]:
+        # NVIDIA가 아니면(AMD·인텔): 드라이버 레지스트리에서 이름과 실제 VRAM(64비트 값)을 읽어요
         try:
-            out = subprocess.run(["powershell", "-NoProfile", "-Command",
-                                  "(Get-CimInstance Win32_VideoController | Select-Object -First 1 -ExpandProperty Name)"],
-                                 capture_output=True, text=True, timeout=10, creationflags=NO_WINDOW).stdout.strip()
-            info["gpu"] = out or None
+            ps = ("Get-ItemProperty 'HKLM:\\SYSTEM\\ControlSet001\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*' "
+                  "-ErrorAction SilentlyContinue | Where-Object { $_.DriverDesc } | "
+                  "ForEach-Object { '{0}|{1}' -f $_.DriverDesc, $_.'HardwareInformation.qwMemorySize' }")
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=12,
+                                 creationflags=NO_WINDOW).stdout
+            gpus = []
+            for ln in out.splitlines():
+                if "|" in ln:
+                    name, mem = ln.rsplit("|", 1)
+                    try:
+                        gb = round(int(mem) / 1024**3, 1)
+                    except ValueError:
+                        gb = 0
+                    if "basic display" not in name.lower() and "remote" not in name.lower():
+                        gpus.append((gb, name.strip()))
+            if gpus:
+                gb, name = max(gpus)  # VRAM이 가장 큰 쪽 (외장 우선)
+                info.update(gpu=name, vram_gb=gb)
         except Exception:  # noqa: BLE001
             pass
+    g = (info["gpu"] or "").lower()
+    info["vendor"] = "nvidia" if info["nvidia"] else "amd" if ("radeon" in g or "amd" in g) else "intel" if ("intel" in g or "arc" in g) else "unknown"
+    # 내장 그래픽: 전용 VRAM이 작거나 이름에 RX/Arc 같은 외장 표시가 없음
+    info["integrated"] = (not info["nvidia"]) and (info["vram_gb"] < 2 or (info["vendor"] == "amd" and not any(k in g for k in ("rx ", "rx", "pro w", "vega 56", "vega 64", "radeon vii"))) or (info["vendor"] == "intel" and "arc" not in g))
+    try:  # AVX2 (llama.cpp·받아쓰기 CPU 속도에 필요)
+        info["avx2"] = bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(40))
+    except Exception:  # noqa: BLE001
+        info["avx2"] = True
 
     class MS(ctypes.Structure):
         _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong), ("ullTotalPhys", ctypes.c_ulonglong),
@@ -97,10 +120,44 @@ def hardware():
 
 
 def recommend(hw=None):
+    """사양에 맞춘 추천. AMD·인텔도 AI 엔진은 Vulkan으로 GPU를 쓰고, 받아쓰기는 CPU로 해요(GPU 가속은 NVIDIA만)."""
     hw = hw or hardware()
-    model = "e4b" if hw["vram_gb"] >= 6 or hw["ram_gb"] >= 16 else "e2b"
-    whisper = "large-v3-turbo" if hw["nvidia"] else ("small" if hw["ram_gb"] < 16 else "medium")
-    return {"model": model, "engine": "vulkan" if hw["vulkan"] else "cpu", "gpu_whisper": hw["nvidia"], "whisper_model": whisper}
+    gpu_ok = hw["vulkan"] and not hw.get("integrated") and hw["vram_gb"] >= 4
+    # 큰 모델(E4B)은 VRAM 6GB 이상 외장 GPU이거나, GPU가 약해도 RAM이 넉넉(24GB+)할 때만
+    model = "e4b" if (gpu_ok and hw["vram_gb"] >= 6) or (hw["ram_gb"] >= 24 and not hw.get("integrated")) else "e2b"
+    threads = hw.get("cpu_threads") or 4
+    if hw["nvidia"]:
+        whisper = "large-v3-turbo"
+    else:  # CPU 받아쓰기: turbo는 디코더가 얇아서 CPU에서도 medium보다 빨라요
+        whisper = "large-v3-turbo" if threads >= 12 and hw["ram_gb"] >= 16 else ("small" if threads < 8 or hw["ram_gb"] < 12 else "medium")
+    return {"model": model, "engine": "vulkan" if hw["vulkan"] else "cpu", "gpu_whisper": hw["nvidia"], "whisper_model": whisper,
+            "tier": tier(hw), "warnings": warnings(hw)}
+
+
+def tier(hw):
+    """대략적인 등급 (강의 1시간 처리 시간 추정은 README 참고)."""
+    if hw["nvidia"] and hw["vram_gb"] >= 6 and hw["ram_gb"] >= 16:
+        return {"name": "쾌적", "desc": "NVIDIA GPU로 받아쓰기·정리 모두 빨라요 (1시간 강의 약 10분 안팎)"}
+    if hw["vulkan"] and not hw.get("integrated") and hw["vram_gb"] >= 6 and hw["ram_gb"] >= 16:
+        return {"name": "권장", "desc": "정리는 GPU로 빠르고, 받아쓰기는 CPU라 조금 걸려요 (1시간 강의 약 20~40분)"}
+    if hw["ram_gb"] >= 8:
+        return {"name": "최소", "desc": "CPU 위주로 처리해서 느려요 (1시간 강의 약 40분~1시간 이상). 작은 모델을 추천해요"}
+    return {"name": "부족", "desc": "메모리가 8GB 미만이라 제대로 동작하지 않을 수 있어요"}
+
+
+def warnings(hw):
+    w = []
+    if hw["ram_gb"] and hw["ram_gb"] < 8:
+        w.append("메모리(RAM)가 8GB보다 적어요. 다른 프로그램을 닫고 작은 모델(E2B, small)을 쓰세요.")
+    if not hw.get("avx2", True):
+        w.append("CPU가 AVX2를 지원하지 않아 매우 느리거나 실행되지 않을 수 있어요 (2013년 이전 CPU).")
+    if not hw["vulkan"]:
+        w.append("Vulkan 그래픽 드라이버가 없어 AI 엔진이 CPU로만 동작해요. 그래픽 드라이버를 최신으로 업데이트해 보세요.")
+    if hw.get("integrated"):
+        w.append("내장 그래픽이라 GPU 가속 효과가 작아요. 작은 모델(E2B)을 추천해요.")
+    if hw.get("vendor") in ("amd", "intel") and not hw.get("integrated"):
+        w.append(f"{'AMD' if hw['vendor'] == 'amd' else '인텔'} 그래픽카드: 정리(AI)는 GPU로, 받아쓰기는 CPU로 해요. 받아쓰기 GPU 가속은 NVIDIA에서만 돼요.")
+    return w
 
 
 def existing_models():
@@ -321,7 +378,10 @@ def start_llm(ctx=16384):
         return False
     log = open(BASE / "llm.log", "ab")
     args = [str(exe), "-m", s["model"]["path"], "--host", "127.0.0.1", "--port", str(LLM_PORT),
-            "-c", str(ctx), "-ngl", "99", "--jinja", "--alias", "local", "--reasoning-budget", "0", "-np", "2"]
+            "-c", str(ctx), "--jinja", "--alias", "local", "--reasoning-budget", "0", "-np", "2",
+            # GPU 층 수는 엔진이 VRAM에 맞춰 자동 결정(--fit). VRAM 작은 AMD·내장 그래픽도 나머지는 RAM으로 돌려요.
+            # NVIDIA는 받아쓰기(Whisper)도 GPU를 쓰니 여유를 더 남겨요.
+            "-fitt", "1536" if shutil.which("nvidia-smi") else "512"]
     _proc = subprocess.Popen(args, cwd=exe.parent, stdout=log, stderr=log, creationflags=NO_WINDOW)
     for _ in range(180):  # 모델 불러오기 최대 3분
         if _proc.poll() is not None:

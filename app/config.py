@@ -24,6 +24,8 @@ DEFAULTS = {
     "whisper_model": os.environ.get("LN_WHISPER_MODEL", "large-v3-turbo"),
     "whisper_device": os.environ.get("LN_WHISPER_DEVICE", "auto"),  # auto | cuda | cpu
     "whisper_compute": os.environ.get("LN_WHISPER_COMPUTE", "auto"),  # auto | int8_float16 | float16 | int8
+    # 손글씨 필기 스타일 (app/handstyle.py)
+    "hand_font": "pen", "hand_font_path": "", "hand_size": "normal", "paper": "cream", "paper_lines": "ruled", "ink": "blue",
 }
 # 한 번에 LLM에 넣을 받아쓰기 조각 길이(글자 수)
 CHUNK_CHARS = int(os.environ.get("LN_CHUNK_CHARS", "6000"))

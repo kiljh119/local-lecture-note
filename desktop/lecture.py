@@ -4,13 +4,13 @@ import random
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtCore import QRect, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
                                QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSlider,
-                               QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
+                               QSizePolicy, QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from . import backend as be
 from . import theme
@@ -20,7 +20,7 @@ from .widgets import Card, IconButton, Markdown, Scroll, Spinner, clear, hline, 
 NUM = "①②③④⑤⑥"
 TYPE_LABEL = {"mc": "객관식", "ox": "O/X", "blank": "빈칸", "short": "단답형"}
 TABS = [("summary", "요약"), ("transcript", "받아쓰기"), ("concepts", "개념"), ("quiz", "퀴즈"), ("cards", "플래시카드"),
-        ("mindmap", "마인드맵"), ("ask", "질문하기"), ("materials", "강의자료·필기")]
+        ("mindmap", "마인드맵"), ("ask", "질문하기"), ("materials", "필기·자료")]
 
 
 def save_text(parent, name, text, flt="텍스트 (*.txt)"):
@@ -38,6 +38,71 @@ def time_btn(sec, cb, text=None):
     return b
 
 
+class TranscriptDelegate(QStyledItemDelegate):
+    """받아쓰기 한 줄: 왼쪽 시간 칸(포인트 색, 고정폭) + 오른쪽 줄바꿈된 대사 (+ 번역)."""
+
+    TW, PADX, PADY, GAP = 64, 12, 9, 3
+
+    def _fonts(self):
+        f = QFont(theme.FAMILY)
+        f.setPixelSize(14)
+        t = QFont(theme.FAMILY)
+        t.setPixelSize(12)
+        t.setWeight(QFont.Medium)
+        t.setFeature(QFont.Tag("tnum"), 1) if hasattr(QFont, "Tag") else None
+        sub = QFont(theme.FAMILY)
+        sub.setPixelSize(13)
+        return f, t, sub
+
+    def _text_w(self, view):
+        return max(120, min(820, view.viewport().width() - self.TW - self.PADX * 2 - 6))  # 너무 긴 줄은 읽기 힘들어요
+
+    def _heights(self, idx, w):
+        f, _, sf = self._fonts()
+        flags = Qt.TextWordWrap
+        h = QFontMetrics(f).boundingRect(QRect(0, 0, w, 100000), flags, idx.data(Qt.DisplayRole) or "").height()
+        sub = idx.data(Qt.UserRole + 2)
+        sh = QFontMetrics(sf).boundingRect(QRect(0, 0, w, 100000), flags, sub).height() if sub else 0
+        return h, sh
+
+    def sizeHint(self, opt, idx):
+        h, sh = self._heights(idx, self._text_w(self.parent()))
+        return QSize(opt.rect.width(), h + (sh + self.GAP if sh else 0) + self.PADY * 2)
+
+    def paint(self, p, opt, idx):
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        r = opt.rect.adjusted(0, 1, -6, -1)
+        cur = bool(opt.state & QStyle.State_Selected)
+        if cur or opt.state & QStyle.State_MouseOver:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(T["accent_soft"] if cur else T["hover"]))
+            p.drawRoundedRect(r, 6, 6)
+        if cur:
+            p.setBrush(QColor(T["accent"]))
+            p.drawRoundedRect(QRect(r.left(), r.top() + 6, 3, r.height() - 12), 1.5, 1.5)
+        f, tf, sf = self._fonts()
+        w = self._text_w(self.parent())
+        # 시간 칸
+        p.setFont(tf)
+        p.setPen(QColor(T["accent"] if cur else T["text3"]))
+        fm = QFontMetrics(f)
+        p.drawText(QRect(r.left() + self.PADX, r.top() + self.PADY, self.TW, fm.height()), Qt.AlignLeft | Qt.AlignVCenter,
+                   idx.data(Qt.UserRole + 1) or "")
+        # 대사
+        h, sh = self._heights(idx, w)
+        x = r.left() + self.PADX + self.TW
+        p.setFont(f)
+        p.setPen(QColor(T["text"]))
+        p.drawText(QRect(x, r.top() + self.PADY, w, h), Qt.TextWordWrap, idx.data(Qt.DisplayRole) or "")
+        sub = idx.data(Qt.UserRole + 2)
+        if sub:
+            p.setFont(sf)
+            p.setPen(QColor(T["text2"]))
+            p.drawText(QRect(x, r.top() + self.PADY + h + self.GAP, w, sh), Qt.TextWordWrap, sub)
+        p.restore()
+
+
 class Player(QWidget):
     """영상·오디오 플레이어 (서버가 LMS 영상도 중계해줘요)."""
 
@@ -52,11 +117,13 @@ class Player(QWidget):
         self.video.setVisible(False)
         self.video.setStyleSheet("background:#000; border-radius:8px;")
         v.addWidget(self.video)
+        self.lid = lid
         self.p = QMediaPlayer(self)
         self.out = QAudioOutput(self)
         self.p.setAudioOutput(self.out)
         self.p.setVideoOutput(self.video)
-        self.p.setSource(QUrl(f"{be.URL}/api/lectures/{lid}/media"))
+        self._src = QUrl(f"{be.URL}/api/lectures/{lid}/media")
+        self.p.setSource(self._src)
         self.p.hasVideoChanged.connect(lambda has: self.video.setVisible(has and self.show_video.isChecked()))
 
         bar = QHBoxLayout()
@@ -80,7 +147,14 @@ class Player(QWidget):
         bar.addWidget(self.slider, 1)
         bar.addWidget(self.speed)
         bar.addWidget(self.show_video)
+        # 소리만 받아둔 예전 유튜브 강의 → 영상 가져오기
+        self.get_video = IconButton("영상 가져오기", "download")
+        self.get_video.setToolTip("유튜브에서 영상(720p 이하)을 받아 소리와 합쳐요")
+        self.get_video.clicked.connect(self.fetch_video)
+        self.get_video.setVisible(False)
+        bar.addWidget(self.get_video)
         v.addLayout(bar)
+        be.run(be.video_state, lid, on_done=lambda st: self.get_video.setVisible(st == "can"))
         self.p.positionChanged.connect(self._pos)
         self.p.durationChanged.connect(lambda d: self.slider.setRange(0, d))
         self.p.playbackStateChanged.connect(lambda s: self.play.set_icon("pause" if s == QMediaPlayer.PlayingState else "play"))
@@ -101,6 +175,25 @@ class Player(QWidget):
     def stop(self):
         self.p.stop()
         self.p.setSource(QUrl())
+
+    def fetch_video(self):
+        pos = self.p.position()
+        self.stop()  # 파일을 놓아줘야 합칠 수 있어요
+        self.get_video.setEnabled(False)
+        self.get_video.setText("영상 받는 중…")
+
+        def done(_):
+            self.get_video.setVisible(False)
+            self.p.setSource(self._src)
+            self.p.setPosition(pos)
+
+        def fail(e):
+            self.get_video.setEnabled(True)
+            self.get_video.setText("영상 가져오기")
+            self.p.setSource(self._src)
+            QMessageBox.warning(self, "영상을 받지 못했어요", str(getattr(e, "detail", e)))
+
+        QTimer.singleShot(300, lambda: be.run(be.fetch_video, self.lid, on_done=done, on_error=fail))
 
 
 class LectureView(QWidget):
@@ -342,15 +435,23 @@ class LectureView(QWidget):
                 bar.append(t)
         v.addLayout(self._toolbar(*bar))
         lst = QListWidget()
-        lst.setWordWrap(True)
-        lst.setSpacing(1)
+        lst.setObjectName("Transcript")
+        lst.setStyleSheet("QListWidget#Transcript::item, QListWidget#Transcript::item:hover, QListWidget#Transcript::item:selected"
+                          " { background: transparent; padding: 0; }")
         lst.setVerticalScrollMode(QListWidget.ScrollPerPixel)
+        lst.setResizeMode(QListWidget.Adjust)
+        lst.setUniformItemSizes(False)
+        lst.setMouseTracking(True)
+        lst.setItemDelegate(TranscriptDelegate(lst))
         for i, x in enumerate(tr):
             k = ko[i]["text"] if ko and i < len(ko) else None
             main = k if mode == "ko" and k else x["text"]
-            sub = f"\n{k}" if mode == "both" and k else ""
-            it = QListWidgetItem(f"{be.fmt(x['start'])}    {main}{sub}")
+            sub = k if mode == "both" and k else ""
+            it = QListWidgetItem(main)
             it.setData(Qt.UserRole, x["start"])
+            it.setData(Qt.UserRole + 1, be.fmt(x["start"]))
+            it.setData(Qt.UserRole + 2, sub)
+            it.setToolTip("누르면 이 부분부터 재생해요")
             lst.addItem(it)
         lst.itemClicked.connect(lambda it: self.player.seek(it.data(Qt.UserRole)))
         starts = [x["start"] for x in tr]
@@ -400,7 +501,14 @@ class LectureView(QWidget):
             dots = "".join("●" if i < c.get("importance", 2) else "○" for i in range(3))
             imp = label(dots, "Faint")
             imp.setStyleSheet(f"color:{T['accent']}; letter-spacing:2px;")
-            card.add(row(label(c["term"], "H2", wrap=True), "stretch", imp, time_btn(c.get("time", 0), self.player.seek) if c.get("time") else "stretch"))
+            imp.setToolTip(f"중요도 {c.get('importance', 2)}/3")
+            hd = QHBoxLayout()
+            hd.setSpacing(10)
+            hd.addWidget(label(c["term"], "H2", wrap=True), 1)  # 제목이 남는 폭을 다 쓰고, 중요도·시간은 오른쪽 끝에 붙어요
+            hd.addWidget(imp, 0, Qt.AlignTop)
+            if c.get("time"):
+                hd.addWidget(time_btn(c["time"], self.player.seek), 0, Qt.AlignTop)
+            card.add(hd)
             card.add(label(no_emoji(c["definition"]), wrap=True, select=True))
             if c["term"] in deep:
                 box = Card(flat=True)
@@ -597,19 +705,16 @@ class LectureView(QWidget):
             v.addStretch(1)
             return w
         st = {"i": 0, "back": False, "order": list(range(len(cards))), "known": set()}
-        face = QPushButton()
-        face.setCursor(Qt.PointingHandCursor)
-        face.setMinimumHeight(280)
-        face.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        from .widgets import FlipCard
+
+        face = FlipCard()  # 창이 좁아도 줄바꿈되고, 길면 카드 안에서 스크롤
         info = label("", "Muted")
         know = QPushButton("외웠어요")
 
         def draw():
             c = cards[st["order"][st["i"]]]
             txt = c["back"] if st["back"] else c["front"]
-            face.setText(self._wrap(no_emoji(txt), 44))
-            face.setStyleSheet(f"QPushButton{{background:{T['surface2'] if st['back'] else T['surface']}; border:1px solid {T['line2']};"
-                               f"border-radius:12px; font-size:{16 if st['back'] else 22}px; font-weight:{400 if st['back'] else 600}; padding:24px;}}")
+            face.set(no_emoji(txt), st["back"])
             info.setText(f"{st['i'] + 1} / {len(cards)}  ·  외움 {len(st['known'])}  ·  스페이스: 뒤집기, ← →: 이동")
             know.setText("외움 ✓" if st["order"][st["i"]] in st["known"] else "외웠어요")
 
@@ -680,7 +785,7 @@ class LectureView(QWidget):
         rb.clicked.connect(lambda: (be.regen(self.lid, "mindmap"), self.reload()))
         v.addLayout(self._toolbar(rb, tool("zoomin", "확대", lambda: mm.zoom(1.2)), tool("zoomout", "축소", lambda: mm.zoom(1 / 1.2)),
                                   tool("fit", "전체 보기", mm.fit), tool("expand", "모두 펼치기", lambda: mm.set_all(False)),
-                                  tool("collapse", "모두 접기", lambda: mm.set_all(True)), label("노드를 누르면 접기·펼치기, 휠로 확대, 끌어서 이동", "Faint")))
+                                  tool("collapse", "모두 접기", lambda: mm.set_all(True)), label("카드 제목을 누르면 접기·펼치기, 휠로 확대, 끌어서 이동", "Faint")))
         frame = QFrame()
         frame.setObjectName("Card")
         fl = QVBoxLayout(frame)
@@ -712,6 +817,43 @@ class LectureView(QWidget):
         up.clicked.connect(upload)
         intro.add(row(up, "stretch"))
         s.add(intro)
+        # 필기 스타일 (글씨체·크기·종이·줄·펜) — 바꾸면 '지금 필기에 적용'으로 AI 없이 다시 그려요
+        from .handstyle_panel import HandStylePanel
+
+        sc = Card()
+        has_notes = bool(self.d.get("papernotes") or self.d.get("handnotes"))
+        ap = IconButton("지금 필기에 적용", "refresh", "Primary")
+        ap.setVisible(False)
+        msg = label("", "Muted")
+
+        def apply_style():
+            ap.setEnabled(False)
+            msg.setText("다시 그리는 중…")
+
+            def fin(n):
+                self.reload()
+
+            be.run(be.redraw_notes, self.lid, on_done=fin,
+                   on_error=lambda e: (msg.setText(f"다시 그리지 못했어요: {e}"), ap.setEnabled(True)))
+        ap.clicked.connect(apply_style)
+        sc.add(row(label("필기 스타일", "H3"), label("공책·슬라이드 필기에 같이 쓰여요", "Faint"), "stretch", msg, ap))
+        panel = HandStylePanel(compact=True)
+        panel.changed.connect(lambda: ap.setVisible(has_notes))
+        sc.add(panel)
+        s.add(sc)
+        # 자료가 없어도: 받아쓰기만으로 줄 공책에 손글씨 필기
+        pc = Card()
+        pn = self.d.get("papernotes")
+        pb = IconButton("공책 필기 다시 만들기" if pn else "공책에 필기하기", "pen", None if pn else "Primary")
+        pb.setEnabled(bool(self.d.get("transcript")))
+        pb.clicked.connect(lambda: (be.papernotes(self.lid), self.reload()))
+        pc.add(row(label("종이 공책 필기", "H3"), label("자료 없이 · 받아쓰기로", "Faint"), "stretch", pb))
+        if not pn:
+            pc.add(label("강의자료가 없어도 돼요. 구간마다 교수님 설명을 줄 공책에 손글씨로 정리해요 — 제목, 메모, 형광펜, 빨간 펜 '중요!'.",
+                         "Muted", wrap=True))
+        else:
+            self._pdf_actions(pc, be.material_path(self.lid, pn["out"]))
+        s.add(pc)
         hn = self.d.get("handnotes")
         for m in self.d.get("materials") or []:
             c = Card()
@@ -724,21 +866,23 @@ class LectureView(QWidget):
                 btns.append(b)
             c.add(row(label(m["file"], "H3"), label(f"{len(m['pages'])}쪽", "Faint"), "stretch", *btns))
             if mine:
-                path = be.material_path(self.lid, mine["out"])
-                op = IconButton("PDF 앱으로 열기", "file")
-                op.clicked.connect(lambda _=False, p=path: QDesktopServices.openUrl(QUrl.fromLocalFile(str(p))))
-                sv = IconButton("다른 이름으로 저장", "download")
-
-                def save_pdf(_=False, p=path):
-                    out, _ = QFileDialog.getSaveFileName(self, "필기 노트 저장", p.name, "PDF (*.pdf)")
-                    if out:
-                        Path(out).write_bytes(p.read_bytes())
-                sv.clicked.connect(save_pdf)
-                c.add(row(op, sv, "stretch"))
-                c.add(pdf_view(path, 560))
+                self._pdf_actions(c, be.material_path(self.lid, mine["out"]))
             s.add(c)
         s.end()
         return s
+
+    def _pdf_actions(self, card, path):
+        op = IconButton("PDF 앱으로 열기", "file")
+        op.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))))
+        sv = IconButton("다른 이름으로 저장", "download")
+
+        def save_pdf():
+            out, _ = QFileDialog.getSaveFileName(self, "필기 노트 저장", path.name, "PDF (*.pdf)")
+            if out:
+                Path(out).write_bytes(path.read_bytes())
+        sv.clicked.connect(save_pdf)
+        card.add(row(op, sv, "stretch"))
+        card.add(pdf_view(path, 560))
 
 
 def pdf_view(path, height=520):

@@ -47,7 +47,6 @@ const getCourses = (onFresh) => swr("courses", TTL.courses, () => canvas("/api/v
 const getTodos = (onFresh) => swr("todos", TTL.todos, fetchTodos, onFresh);
 
 document.querySelectorAll("[data-ic]").forEach((el) => (el.outerHTML = ic(el.dataset.ic)));
-$("#logo").innerHTML = ic("book");
 $("#reload").innerHTML = ic("refresh");
 $("#reload").onclick = async () => { await clearCache(); render(); }; // 새로고침은 LMS에서 새로 받아요
 document.querySelectorAll(".tabbar button").forEach((b) => (b.onclick = () => {
@@ -351,7 +350,7 @@ function render() {
   ({ home: renderHome, courses: renderCourses, todo: renderTodo, settings: renderSettings })[tab]();
 }
 function checkServer() {
-  api("/api/ping").then((h) => ($("#dot").className = "dot " + (h?.ok ? "ok" : "bad")));
+  api("/api/ping").then((h) => { $("#dot").className = "dot " + (h?.ok ? "ok" : "bad"); $("#conn").textContent = h?.ok ? "프로그램 연결됨" : "프로그램이 꺼져 있어요"; });
 }
 checkServer();
 setInterval(checkServer, 30000);

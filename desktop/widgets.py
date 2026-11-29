@@ -162,22 +162,133 @@ class Markdown(QTextBrowser):
         self.render()
 
     def render(self):
-        self.document().setDefaultStyleSheet(
-            f"h1{{font-size:20px;font-weight:600;margin:4px 0 10px}} h2{{font-size:16px;font-weight:600;margin:18px 0 6px}}"
-            f"h3{{font-size:14px;font-weight:600;margin:14px 0 4px}} p,li{{line-height:160%;color:{T['text']}}}"
-            f"strong{{font-weight:600}} code{{background:{T['surface2']}}} a{{color:{T['accent']}}}")
         self.setMarkdown(no_emoji(self._text))
-        if self.autosize:
-            QTimer.singleShot(0, self._fit)
+        self._polish()
 
-    def _fit(self):
-        self.document().setTextWidth(self.viewport().width())
-        self.setFixedHeight(int(self.document().size().height()) + 8)
+    # 마크다운으로 불러온 문서엔 스타일시트가 안 먹어서, 줄 간격·제목 여백·목록을 문서에 직접 입혀요
+    HEAD = {1: (21, 0, 6), 2: (17, 22, 6), 3: (15, 16, 4), 4: (14, 12, 2)}  # 크기px, 위 여백, 아래 여백
+
+    def _polish(self):
+        from PySide6.QtGui import QBrush, QColor, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextListFormat
+
+        doc = self.document()
+        first = True
+        seen_lists = set()
+        b = doc.begin()
+        while b.isValid():
+            bf = b.blockFormat()
+            lvl = bf.headingLevel()
+            cf = QTextCharFormat()
+            if lvl:
+                size, top, bottom = self.HEAD.get(lvl, self.HEAD[4])
+                bf.setTopMargin(0 if first else top)
+                bf.setBottomMargin(bottom)
+                bf.setLineHeight(130, QTextBlockFormat.ProportionalHeight.value)
+                cf.setFontPointSize(size * 0.75)
+                cf.setFontWeight(QFont.DemiBold)
+                cf.setForeground(QBrush(QColor(T["text"])))
+            else:
+                lst = b.textList()
+                bf.setLineHeight(150 if lst else 165, QTextBlockFormat.ProportionalHeight.value)
+                bf.setTopMargin(0)
+                bf.setBottomMargin(3 if lst else 10)
+                cf.setForeground(QBrush(QColor(T["text"])))
+                if lst and id(lst) not in seen_lists:
+                    seen_lists.add(id(lst))
+                    lf = lst.format()
+                    depth = max(1, lf.indent())
+                    lf.setIndent(depth)
+                    lf.setStyle(QTextListFormat.ListDisc if depth == 1 else QTextListFormat.ListCircle)
+                    lst.setFormat(lf)
+            cur = QTextCursor(b)
+            cur.setBlockFormat(bf)
+            cur.movePosition(QTextCursor.StartOfBlock)
+            cur.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
+            cur.mergeCharFormat(cf)
+            first = False
+            b = b.next()
+        doc.setIndentWidth(18)
+        self.setStyleSheet(f"QTextBrowser {{ background: transparent; color: {T['text']}; font-size: 14px; }}")
+        if self.autosize:
+            sp = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+            sp.setHeightForWidth(True)
+            self.setSizePolicy(sp)
+            self.updateGeometry()
+
+    # 높이 = 지금 너비에서 글이 차지하는 높이. (처음 좁은 너비로 계산한 높이가 남아 빈 공간이 생기던 문제)
+    def hasHeightForWidth(self):
+        return self.autosize
+
+    def heightForWidth(self, w):
+        doc = self.document().clone()
+        doc.setTextWidth(max(50, w - 2 * self.frameWidth()))
+        return int(doc.size().height()) + 6
+
+    def sizeHint(self):
+        s = super().sizeHint()
+        if self.autosize:
+            s.setHeight(self.heightForWidth(self.width() if self.width() > 50 else 640))
+        return s
+
+    def minimumSizeHint(self):
+        s = super().minimumSizeHint()
+        if self.autosize:
+            s.setHeight(self.heightForWidth(self.width() if self.width() > 50 else 640))
+        return s
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        if self.autosize:
-            self._fit()
+        if self.autosize and e.size().width() != e.oldSize().width():
+            self.updateGeometry()
+
+
+class FlipCard(QFrame):
+    """복습·플래시카드: 창 너비에 맞춰 줄바꿈되고, 길면 카드 안에서 스크롤돼요. 누르면 clicked."""
+
+    clicked = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.setMinimumHeight(220)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(4, 4, 4, 4)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+        holder = QWidget()
+        hv = QVBoxLayout(holder)
+        hv.setContentsMargins(28, 24, 28, 24)
+        self.text = QLabel()
+        self.text.setWordWrap(True)
+        self.text.setAlignment(Qt.AlignCenter)
+        self.text.setTextInteractionFlags(Qt.NoTextInteraction)
+        self.text.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        hv.addStretch(1)
+        hv.addWidget(self.text)
+        hv.addStretch(1)
+        self.scroll.setWidget(holder)
+        lay.addWidget(self.scroll)
+        self.back = False
+        theme.on_change(self._style)
+
+    def set(self, text, back=False):
+        self.back = back
+        self.text.setText(text)
+        self._style()
+        self.scroll.verticalScrollBar().setValue(0)
+
+    def _style(self):
+        self.setStyleSheet(f"FlipCard{{background:{T['surface2'] if self.back else T['surface']}; border:1px solid {T['line2']}; border-radius:12px;}}")
+        self.text.setStyleSheet(f"background:transparent; color:{T['text']}; font-size:{16 if self.back else 21}px;"
+                                f"font-weight:{400 if self.back else 600}; line-height:150%;")
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit()
 
 
 class Spinner(QLabel):

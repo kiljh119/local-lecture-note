@@ -145,6 +145,18 @@ def regen(lid, what):
     return main.regenerate(lid, what)
 
 
+def video_state(lid):
+    from app import main
+
+    return main.video_state(lid)
+
+
+def fetch_video(lid):
+    from app import main
+
+    return main.fetch_video(lid)
+
+
 def new_quiz(lid, difficulty):
     from app import main
 
@@ -186,6 +198,12 @@ def add_material(lid, path):
     p = d / Path(path).name
     shutil.copyfile(path, p)
     return ingest.add_material(lid, p)
+
+
+def papernotes(lid):
+    from app import main
+
+    return main.papernotes(lid)
 
 
 def handnotes(lid, file):
@@ -257,6 +275,26 @@ def settings():
     from app import config
 
     return config.all_settings()
+
+
+def save_handstyle(**kw):
+    from app import config
+
+    return config.save(**kw)
+
+
+def handstyle_preview():
+    from app import paper
+
+    return paper.preview_png(zoom=1.0)
+
+
+def redraw_notes(lid):
+    """저장된 필기(공책·슬라이드)를 지금 스타일로 다시 그려요. AI 없이 몇 초면 끝나요."""
+    from app import notes, paper
+
+    done = [x for x in (paper.redraw(lid), notes.redraw(lid)) if x]
+    return len(done)
 
 
 def save_settings(**kw):

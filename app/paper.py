@@ -1,0 +1,237 @@
+"""강의자료 없이: 받아쓰기만으로 줄 공책(A4)에 손글씨 필기.
+
+구간(섹션)마다 LLM이 공책 필기(제목·메모·하위 메모·형광펜 단어·강조)를 만들고,
+PyMuPDF로 줄 공책을 그려 그 줄에 맞춰 손글씨 폰트로 적어요.
+"""
+import math
+import random
+
+import fitz  # PyMuPDF
+
+from . import handstyle, llm, store
+from .notes import _wobble_line
+from .study import SYS, fmt_time
+
+OUT_NAME = "강의노트.필기.pdf"
+
+
+def section_notes(title, excerpt, start):
+    """한 구간의 교수님 설명 → 공책에 적을 필기."""
+    res = llm.ask_json(
+        SYS + " 당신은 강의를 들으며 공책에 손으로 필기하는 우등생입니다.",
+        "아래 [설명]을 들으며 공책에 적을 필기를 만드세요. 문장 대신 짧게 (명사형, '→', '=', 'vs' 같은 기호 OK).\n"
+        "- heading: 이 부분의 제목 (15자 이내)\n"
+        "- notes: 3~6개. text는 25자 이내, sub는 그 아래 들여쓸 보충 0~2개(각 25자 이내, 예시·이유·공식).\n"
+        "- keywords: notes 속에 그대로 있는 핵심 단어 1~3개 (형광펜 칠 곳)\n"
+        "- emphasis: 교수님이 특히 강조하거나 시험에 나온다고 한 말 한 줄(30자 이내, 없으면 빈 문자열)\n"
+        '형식: {"heading":"...","notes":[{"text":"...","sub":["..."]}],"keywords":["..."],"emphasis":"..."}\n\n'
+        f"[구간 제목 참고] {title}\n[설명 — {fmt_time(start)}부터]\n{excerpt[:4000]}",
+        temperature=0.4,
+        max_tokens=1100,
+    )
+    if not isinstance(res, dict):
+        res = {}
+    notes = []
+    for n in (res.get("notes") or [])[:6]:
+        if isinstance(n, str):
+            n = {"text": n}
+        if isinstance(n, dict) and str(n.get("text", "")).strip():
+            notes.append({"text": str(n["text"]).strip()[:60],
+                          "sub": [str(x).strip()[:60] for x in (n.get("sub") or []) if str(x).strip()][:3]})
+    return {
+        "heading": str(res.get("heading") or title or f"{fmt_time(start)}~").strip()[:30],
+        "notes": notes,
+        "keywords": [str(k).strip() for k in (res.get("keywords") or []) if str(k).strip()][:3],
+        "emphasis": str(res.get("emphasis") or "").strip()[:50],
+        "time": start,
+    }
+
+
+_FALLBACK = {"→": "->", "←": "<-", "⇒": "=>", "↔": "<->", "★": "*", "☆": "*", "·": ",", "•": "-", "…": "...",
+             "≠": "=/=", "≤": "<=", "≥": ">=", "×": "x", "“": '"', "”": '"', "‘": "'", "’": "'"}
+
+
+def _safe(style, text):
+    """손글씨 폰트(내 글씨체 + 기본 펜)에 없는 글자(화살표·별 등)는 비슷한 글자로 바꿔요."""
+    def ok(ch):
+        return style.has(ch) or style.fb_font.has_glyph(ord(ch))
+    return "".join(ch if ok(ch) else _FALLBACK.get(ch, "" if ord(ch) > 0x2000 else ch) for ch in text)
+
+
+def _wrap(style, text, size, width):
+    text = _safe(style, " ".join((text or "").split()))  # 줄바꿈·탭은 띄어쓰기로
+    out, cur = [], ""
+    for word in text.split(" "):
+        cand = (cur + " " + word).strip()
+        if style.length(cand, size) <= width:
+            cur = cand
+            continue
+        if cur:
+            out.append(cur)
+        cur = ""
+        for ch in word:  # 한 단어가 너무 길면 글자 단위로
+            if cur and style.length(cur + ch, size) > width:
+                out.append(cur)
+                cur = ch
+            else:
+                cur += ch
+    if cur:
+        out.append(cur)
+    return out or [""]
+
+
+def render_paper(plan, out_pdf, title="", subtitle="", style=None, max_pages=None):
+    """A4 공책에 손글씨로. 글씨 크기에 맞춰 줄 간격도 바뀌어요."""
+    st_ = style or handstyle.Style()
+    k = st_.scale
+    W, H = 595, 842
+    LH = round(30 * k)        # 줄 간격
+    TOP, BOT = 96, H - 46     # 첫 줄 / 마지막 줄
+    X0, X1 = 78, W - 40       # 여백선 오른쪽 ~ 오른쪽 끝
+    rnd = random.Random(11)
+    doc = fitz.open()
+    st = {"page": None, "y": 0, "shape": None}
+
+    class Full(Exception):
+        pass
+
+    def new_page():
+        if st["shape"] is not None:
+            st["shape"].commit()
+        if max_pages and len(doc) >= max_pages:
+            raise Full
+        pg = doc.new_page(width=W, height=H)
+        st_.setup_page(pg)
+        st_.draw_paper(pg, pg.rect, TOP, LH, margin_x=X0 - 12)
+        st_.write(pg, W - 56, H - 18, str(len(doc)), 16, st_.ink_gray)
+        st.update(page=pg, y=TOP, shape=pg.new_shape())
+
+    def need(lines):
+        if st["y"] + LH * (lines - 1) > BOT:
+            new_page()
+
+    def write(text, x, size=22, color=None, keywords=()):
+        """줄에 맞춰 쓰고(넘치면 다음 줄·다음 쪽), 형광펜 단어는 칠해요."""
+        size = size * k
+        color = color or st_.ink
+        lines = _wrap(st_, text, size, X1 - x)
+        for ln in lines:
+            need(1)
+            pg, y = st["page"], st["y"]
+            for kw in keywords:
+                i = ln.find(kw)
+                if kw and i >= 0:
+                    a = x + st_.length(ln[:i], size)
+                    b = a + st_.length(kw, size)
+                    pg.draw_rect(fitz.Rect(a - 2, y - size * 0.72, b + 2, y - 1), color=None, fill=st_.hilite,
+                                 fill_opacity=st_.hilite_opacity, overlay=True)
+            st_.write(pg, x, y - 5, ln, size, color, morph=(fitz.Point(x, y), fitz.Matrix(rnd.uniform(-0.8, 0.8))))
+            st["y"] += LH
+        return lines
+
+    try:
+        new_page()
+        write(title or "강의 노트", X0, size=32, color=st_.ink_dark)
+        if subtitle:
+            write(subtitle, X0, size=18, color=st_.ink_gray)
+        st["y"] += LH
+        for sec in plan:
+            need(4)  # 제목만 쪽 끝에 홀로 남지 않게
+            pg, y = st["page"], st["y"]
+            st_.write(pg, 26, y - 6, fmt_time(sec["time"]), 15, st_.ink_gray)
+            hl = write(sec["heading"], X0, size=27, color=st_.ink_dark)
+            w = min(st_.length(hl[-1], 27 * k), X1 - X0)
+            ly = st["y"] - LH + 3
+            _wobble_line(st["shape"], fitz.Point(X0 - 2, ly), fitz.Point(X0 + w + 6, ly), rnd)
+            st["shape"].finish(color=st_.ink_dark, width=1.3, closePath=False)
+            for n in sec["notes"]:
+                write("- " + n["text"], X0 + 6, keywords=sec["keywords"])
+                for sub in n["sub"]:
+                    write("→ " + sub, X0 + 34, size=20, color=st_.ink_gray, keywords=sec["keywords"])
+            if sec["emphasis"]:
+                need(2)
+                pg0, y0 = st["page"], st["y"]
+                write("중요! " + sec["emphasis"], X0 + 8, size=22, color=st_.ink_red)
+                if st["page"] is pg0:  # 같은 쪽에 있을 때만 동그라미
+                    el = fitz.Rect(X0 - 2, y0 - LH + 2, X1 + 4, st["y"] - LH + 8)
+                    pts = []
+                    for t in range(0, 380, 12):
+                        a = math.radians(t)
+                        rx, ry = el.width / 2 + rnd.uniform(-3, 3), el.height / 2 + rnd.uniform(-2, 2)
+                        pts.append(fitz.Point(el.x0 + el.width / 2 + rx * math.cos(a), el.y0 + el.height / 2 + ry * math.sin(a)))
+                    st["shape"].draw_polyline(pts)
+                    st["shape"].finish(color=st_.ink_red, width=1.1, closePath=False, stroke_opacity=0.75)
+            st["y"] += LH  # 구간 사이 한 줄
+        st["shape"].commit()
+    except Full:  # 미리보기: 정해진 쪽수까지만
+        pass
+    meta = doc.metadata
+    meta["title"] = f"{title} — 손글씨 노트"
+    doc.set_metadata(meta)
+    if out_pdf is None:
+        return doc
+    try:
+        doc.subset_fonts()
+    except Exception:  # noqa: BLE001
+        pass
+    doc.save(out_pdf, garbage=4, deflate=True)
+    return out_pdf
+
+
+SAMPLE = [{"heading": "가우스 소거법", "time": 75, "keywords": ["피벗"], "emphasis": "피벗이 0이면 행 교환 (시험!)",
+           "notes": [{"text": "목표 = 행 사다리꼴로 만들기", "sub": ["위 → 아래로 하나씩 없애기"]},
+                     {"text": "피벗: 각 행의 첫 0 아닌 수", "sub": []},
+                     {"text": "연산 3가지: 교환, 상수배, 더하기", "sub": ["해 집합은 안 바뀜"]}]}]
+
+
+def preview_png(style=None, zoom=0.9):
+    """설정 화면 미리보기 (첫 쪽 PNG 바이트)."""
+    doc = render_paper(SAMPLE, None, "선형대수학 3강", "미리보기", style=style, max_pages=1)
+    return doc[0].get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=fitz.Rect(0, 0, 595, 520)).tobytes("png")
+
+
+def _subtitle(m):
+    return "  /  ".join(x for x in (m.get("course"), f"{m['lecture_no']}강" if m.get("lecture_no") else "") if x)
+
+
+def redraw(lid):
+    """저장된 필기 내용으로 새 스타일만 다시 그려요 (AI를 다시 안 불러서 금방 끝나요)."""
+    pn = store.read(lid, "papernotes")
+    if not pn or not pn.get("plan"):
+        return None
+    m = store.meta(lid)
+    out = store.lecture_dir(lid) / "materials" / pn["out"]
+    render_paper(pn["plan"], out, m.get("title", ""), _subtitle(m))
+    return out
+
+
+def make_papernotes(lid, progress=None):
+    segs = store.read(lid, "transcript_ko") or store.read(lid, "transcript", [])
+    if not segs:
+        raise ValueError("받아쓰기가 있어야 필기할 수 있어요")
+    end = segs[-1]["end"]
+    secs = [s for s in (store.read(lid, "sections") or []) if isinstance(s, dict) and "start" in s]
+    if secs:
+        bounds = [(s["start"], secs[k + 1]["start"] if k + 1 < len(secs) else end + 1, s.get("title", ""))
+                  for k, s in enumerate(secs)]
+    else:  # 섹션이 없으면 5분씩
+        bounds = [(t, t + 300, "") for t in range(0, int(end) + 1, 300)]
+    plan = []
+    for i, (a, b, title) in enumerate(bounds):
+        if progress:
+            progress(f"공책에 필기하는 중 ({i + 1}/{len(bounds)})")
+        excerpt = " ".join(s["text"] for s in segs if a <= s["start"] < b)
+        if not excerpt.strip():
+            continue
+        try:
+            plan.append(section_notes(title, excerpt, a))
+        except llm.LLMError:
+            plan.append({"heading": title or f"{fmt_time(a)}~", "notes": [{"text": excerpt[:40] + "…", "sub": []}],
+                         "keywords": [], "emphasis": "", "time": a})
+    m = store.meta(lid)
+    d = store.lecture_dir(lid) / "materials"
+    d.mkdir(exist_ok=True)
+    out = d / OUT_NAME
+    render_paper(plan, out, m.get("title", ""), _subtitle(m))
+    store.write(lid, "papernotes", {"out": out.name, "plan": plan})
+    return out

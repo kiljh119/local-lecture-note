@@ -77,10 +77,9 @@ class ReviewPage(QWidget):
         v.addWidget(label("오늘 복습", "H1"))
         self.info = label("", "Muted")
         v.addWidget(self.info)
-        self.face = QPushButton()
-        self.face.setCursor(Qt.PointingHandCursor)
-        self.face.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.face.setMinimumHeight(300)
+        from .widgets import FlipCard
+
+        self.face = FlipCard()
         self.face.clicked.connect(self.flip)
         v.addWidget(self.face, 1)
         self.ctrl = QHBoxLayout()
@@ -102,8 +101,7 @@ class ReviewPage(QWidget):
     def draw(self):
         clear(self.ctrl)
         if self.i >= len(self.queue):
-            self.face.setText("오늘 복습을 마쳤어요\n\n" + f"전체 카드 {self.total}장 · 다음 복습은 날짜가 되면 다시 올라와요")
-            self.face.setStyleSheet(self._style(False))
+            self.face.set("오늘 복습을 마쳤어요\n\n" + f"전체 카드 {self.total}장 · 다음 복습은 날짜가 되면 다시 올라와요")
             self.info.setText("")
             if self.undo:
                 b = QPushButton("되돌리기")
@@ -114,8 +112,7 @@ class ReviewPage(QWidget):
         c = self.queue[self.i]
         self.info.setText(f"{self.i + 1} / {len(self.queue)}  ·  {c['lecture']}" + ("  ·  헷갈려요" if c.get("mark") == "confused" else "")
                           + "   —   스페이스: 뒤집기 · 1~4: 평가")
-        self.face.setText(no_emoji(c["back"] if self.back else c["front"]))
-        self.face.setStyleSheet(self._style(self.back))
+        self.face.set(no_emoji(c["back"] if self.back else c["front"]), self.back)
         self.ctrl.addStretch(1)
         if self.back:
             for r in ("다시", "어려웠어요", "알아요", "쉬웠어요"):
@@ -478,6 +475,14 @@ class SettingsPage(Scroll):
         c.add(row(label("테마"), "stretch", tm))
         self.add(c)
 
+        from .handstyle_panel import HandStylePanel
+
+        self.add(label("손글씨 필기", "H2"))
+        c = Card()
+        c.add(HandStylePanel())
+        c.add(label("이미 만든 필기는 강의의 '필기·자료' 탭에서 '지금 필기에 적용'을 누르면 새 스타일로 다시 그려져요 (AI 없이 몇 초).", "Faint", wrap=True))
+        self.add(c)
+
         self.add(label("내장 AI 엔진", "H2"))
         c = Card()
         st = (("실행 중" if rt.get("llm_running") else "꺼짐") + f" · {(rt.get('model') or {}).get('name', '')} · llama.cpp {(rt.get('engine') or {}).get('version', '')}"
@@ -602,7 +607,14 @@ class SetupPage(Scroll):
         c = Card()
         c.add(row(label("그래픽카드"), "stretch", label(f"{h.get('gpu') or '찾지 못함'}" + (f" · VRAM {h['vram_gb']}GB" if h.get("vram_gb") else ""), "Muted")))
         c.add(row(label("메모리"), "stretch", label(f"{h.get('ram_gb')}GB", "Muted")))
-        c.add(row(label("AI 엔진"), "stretch", label("llama.cpp " + ("Vulkan (GPU 가속)" if rec["engine"] == "vulkan" else "CPU"), "Muted")))
+        c.add(row(label("AI 엔진"), "stretch", label("llama.cpp " + ("Vulkan (GPU 가속 · NVIDIA·AMD·인텔)" if rec["engine"] == "vulkan" else "CPU"), "Muted")))
+        c.add(row(label("받아쓰기"), "stretch", label("GPU (NVIDIA CUDA)" if h.get("nvidia") else f"CPU ({h.get('cpu_threads')}스레드)", "Muted")))
+        t = rec.get("tier") or {}
+        tag = {"쾌적": "TagOk", "권장": "TagAccent", "최소": "TagWarn", "부족": "TagWarn"}.get(t.get("name"), "Tag")
+        c.add(hline())
+        c.add(row(label(t.get("name", ""), tag), label(t.get("desc", ""), wrap=True), stretch_last=False))
+        for w in rec.get("warnings", []):
+            c.add(label("· " + w, "Faint", wrap=True))
         r.addWidget(c)
         r.addWidget(label("2 · 정리용 AI 모델", "H2"))
         c = Card()

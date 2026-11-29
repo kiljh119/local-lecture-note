@@ -161,7 +161,23 @@ def _arrow(shape, a, b, rnd):
         shape.draw_line(b, fitz.Point(b.x - 9 * math.cos(ang + d / 6), b.y - 9 * math.sin(ang + d / 6)))
 
 
-def render(src_pdf, plan, out_pdf, title=""):
+def _box(page, style, x, y, w, text, size, color, rnd, rot=0.0):
+    """여백에 줄바꿈해 쓰기 (내 글씨체에 없는 글자는 기본 펜으로). 쓴 높이를 돌려줘요."""
+    from .paper import _wrap
+
+    lines = _wrap(style, text, size, w)
+    lh = size * 1.08
+    for i, ln in enumerate(lines):
+        yy = y + size + i * lh
+        style.write(page, x, yy, ln, size, color, morph=(fitz.Point(x, y), fitz.Matrix(rot)))
+    return len(lines) * lh
+
+
+def render(src_pdf, plan, out_pdf, title="", style=None):
+    from . import handstyle
+
+    st = style or handstyle.Style()
+    k = st.scale
     src = fitz.open(src_pdf)
     out = fitz.open()
     rnd = random.Random(7)
@@ -170,12 +186,9 @@ def render(src_pdf, plan, out_pdf, title=""):
         sw, sh = page.rect.width, page.rect.height
         margin = sw * 0.42
         np_ = out.new_page(width=sw + margin, height=sh)
-        np_.insert_font(fontname="hand", fontfile=str(HAND))
-        # 노트 여백: 미색 종이 + 옅은 줄
-        np_.draw_rect(fitz.Rect(sw, 0, sw + margin, sh), color=None, fill=(0.992, 0.976, 0.94))
-        for y in range(70, int(sh), 30):
-            np_.draw_line((sw + 14, y), (sw + margin - 14, y), color=(0.86, 0.88, 0.93), width=0.6)
-        np_.draw_line((sw + 30, 0), (sw + 30, sh), color=(0.93, 0.7, 0.7), width=0.8)
+        st.setup_page(np_)
+        # 노트 여백: 고른 종이 + 줄
+        st.draw_paper(np_, fitz.Rect(sw, 0, sw + margin, sh), 70, round(30 * k), margin_x=sw + 30)
         np_.show_pdf_page(fitz.Rect(0, 0, sw, sh), src, i)
 
         sh_ = np_.new_shape()
@@ -187,42 +200,33 @@ def render(src_pdf, plan, out_pdf, title=""):
             rr = fitz.Rect(r.x0 - 2, r.y0 + r.height * 0.15, r.x1 + 2, r.y1 + 1)
             np_.draw_rect(rr, color=None, fill=HILITE, fill_opacity=0.42, overlay=True)
         # 여백 머리: 시간
-        np_.insert_text((sw + 40, 46), f"{fmt_time(info['time'])}~", fontname="hand", fontsize=20, color=INK_GRAY)
+        st.write(np_, sw + 40, 46, f"{fmt_time(info['time'])}~", 20 * k, st.ink_gray)
         # 메모들
         y = 70
-        for k, n in enumerate(info["notes"]):
-            color = INK_BLUE
-            rot = rnd.uniform(-1.8, 1.8)
-            box = fitz.Rect(sw + 40, y, sw + margin - 18, y + 90)
-            text = "- " + n["text"]
-            rc = np_.insert_textbox(box, text, fontname="hand", fontsize=23, color=color, lineheight=1.05,
-                                    morph=(fitz.Point(box.x0, box.y0), fitz.Matrix(rot)))
-            used = 90 - rc if rc >= 0 else 60
+        for n in info["notes"]:
+            used = _box(np_, st, sw + 40, y, margin - 58, "- " + n["text"], 23 * k, st.ink, rnd, rnd.uniform(-1.8, 1.8))
             anchors = _find(page, n["anchor"])
-            if anchors:  # 메모 → 슬라이드 구절 밑줄 + 화살표
+            if anchors:  # 메모 → 슬라이드 구절 밑줄 + 화살표 (슬라이드 위라 원래 파란 펜)
                 r = anchors[0]
                 sh_.finish()
                 _wobble_line(sh_, fitz.Point(r.x0, r.y1 + 2), fitz.Point(r.x1, r.y1 + 2), rnd)
                 sh_.finish(color=INK_BLUE, width=1.4, closePath=False)
                 _arrow(sh_, fitz.Point(sw + 36, y + 14), fitz.Point(r.x1 + 4, r.y0 + r.height / 2), rnd)
                 sh_.finish(color=(*INK_BLUE,), width=1.1, closePath=False, stroke_opacity=0.75)
-            y += max(36, used + 8)
-        # 교수님 강조: 빨간 펜 + 별 + 동그라미
+            y += max(36, used + 10)
+        # 교수님 강조: 빨간 펜 + 동그라미
         if info["emphasis"]:
             y = max(y + 10, sh - 130)
-            # "중요!" 꼬리표 + 빨간 펜 글씨 + 손으로 그린 동그라미 (모두 여백 안쪽)
-            np_.insert_text((sw + 44, y + 4), "중요!", fontname="hand", fontsize=21, color=INK_RED)
-            box = fitz.Rect(sw + 48, y + 10, sw + margin - 34, y + 86)
-            np_.insert_textbox(box, info["emphasis"], fontname="hand", fontsize=22, color=INK_RED, lineheight=1.05,
-                               morph=(fitz.Point(box.x0, box.y0), fitz.Matrix(rnd.uniform(-1.5, 0.8))))
-            el = fitz.Rect(sw + 36, y - 16, sw + margin - 16, y + 80)
+            st.write(np_, sw + 44, y + 4, "중요!", 21 * k, st.ink_red)
+            h = _box(np_, st, sw + 48, y + 8, margin - 82, info["emphasis"], 22 * k, st.ink_red, rnd, rnd.uniform(-1.5, 0.8))
+            el = fitz.Rect(sw + 36, y - 16, sw + margin - 16, y + max(80, h + 22))
             pts = []
             for t in range(0, 380, 15):
                 a = math.radians(t)
                 rx, ry = el.width / 2 + rnd.uniform(-3, 3), el.height / 2 + rnd.uniform(-2, 2)
                 pts.append(fitz.Point(el.x0 + el.width / 2 + rx * math.cos(a), el.y0 + el.height / 2 + ry * math.sin(a)))
             sh_.draw_polyline(pts)
-            sh_.finish(color=INK_RED, width=1.2, closePath=False, stroke_opacity=0.8)
+            sh_.finish(color=st.ink_red, width=1.2, closePath=False, stroke_opacity=0.8)
         sh_.commit()
     meta = out.metadata
     meta["title"] = f"{title} — 필기 노트"
@@ -267,8 +271,7 @@ def focus_line(page, excerpt):
 
 
 # ---------- 전체 ----------
-def make_handnotes(lid, material_file, progress=None):
-    d = store.lecture_dir(lid)
+def _source_pdf(d, material_file):
     src = d / "materials" / material_file
     if src.suffix.lower() in (".pptx", ".ppt"):
         pdf = src.with_suffix(".pdf")
@@ -277,6 +280,23 @@ def make_handnotes(lid, material_file, progress=None):
             raise ValueError("PPT를 PDF로 바꾸지 못했어요. PowerPoint가 없으면 PDF로 저장해서 올려주세요.")
     if src.suffix.lower() != ".pdf":
         raise ValueError("PDF나 PPT 강의자료만 필기할 수 있어요")
+    return src
+
+
+def redraw(lid):
+    """저장된 필기 내용으로 새 스타일만 다시 그려요 (AI를 다시 안 불러요)."""
+    hn = store.read(lid, "handnotes")
+    if not hn or not hn.get("plan"):
+        return None
+    d = store.lecture_dir(lid)
+    out = d / "materials" / hn["out"]
+    render(_source_pdf(d, hn["file"]), hn["plan"], out, store.meta(lid).get("title", ""))
+    return out
+
+
+def make_handnotes(lid, material_file, progress=None):
+    d = store.lecture_dir(lid)
+    src = _source_pdf(d, material_file)
     segs = store.read(lid, "transcript_ko") or store.read(lid, "transcript", [])
     doc = fitz.open(src)
     pages = [p.get_text() for p in doc]

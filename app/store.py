@@ -125,4 +125,24 @@ def list_all():
 
 
 def delete(lid):
-    shutil.rmtree(lecture_dir(lid), ignore_errors=True)
+    """강의 삭제. 재생 중이라 소리 파일이 잠겨 있어도 목록에서는 바로 사라지고, 남은 파일은 다음 실행 때 지워요."""
+    d = lecture_dir(lid)
+    if not d.exists():
+        return
+    try:
+        (d / ".deleted").touch()
+        (d / "meta.json").unlink(missing_ok=True)
+    except OSError:
+        pass
+    for _ in range(5):
+        shutil.rmtree(d, ignore_errors=True)
+        if not d.exists():
+            return
+        time.sleep(0.4)
+
+
+def purge_deleted():
+    """지우다 남은 강의 폴더 정리 (삭제 표시가 있는 폴더만)."""
+    for d in LECTURES.iterdir():
+        if d.is_dir() and (d / ".deleted").exists():
+            shutil.rmtree(d, ignore_errors=True)

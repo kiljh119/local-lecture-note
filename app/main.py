@@ -49,6 +49,7 @@ threading.Thread(target=_worker, daemon=True).start()
 
 def _recover_interrupted():
     """컴퓨터가 꺼지거나 프로그램이 강제로 끝나 '처리 중'에 멈춘 강의를 '중단됨'으로 바꿔서 다시 만들 수 있게."""
+    store.purge_deleted()  # 지우다 남은 폴더 정리
     for m in store.list_all():
         if m.get("status") not in ("완료", "실패"):
             store.update_meta(m["id"], status="실패",
@@ -373,7 +374,7 @@ def lecture(lid: str):
     if not m:
         raise HTTPException(404)
     names = ["transcript", "transcript_ko", "sections", "summary", "concepts", "quiz", "flashcards", "mindmap",
-             "materials", "marks", "deeper", "handnotes"]
+             "materials", "marks", "deeper", "handnotes", "papernotes"]
     return {"meta": m, **{n: store.read(lid, n) for n in names}}
 
 
@@ -413,6 +414,42 @@ def media(lid: str, request: Request):
     return StreamingResponse(up.iter_content(256 * 1024), status_code=up.status_code, headers=passthru)
 
 
+def video_state(lid: str):
+    """유튜브 강의의 영상 상태: none(해당 없음) / have(영상 있음) / can(소리만 있어 받을 수 있음)."""
+    m = store.meta(lid)
+    if not (m.get("key") or "").startswith("yt:") or "재생 녹음" in (m.get("source") or ""):
+        return "none"
+    f = next(iter(store.lecture_dir(lid).glob("media.*")), None)
+    if not f:
+        return "none"
+    try:
+        import av
+
+        with av.open(str(f)) as c:
+            return "have" if c.streams.video else "can"
+    except Exception:  # noqa: BLE001
+        return "none"
+
+
+@app.post("/api/lectures/{lid}/video")
+def fetch_video(lid: str):
+    """소리만 받아둔 예전 유튜브 강의에 영상을 붙여요."""
+    if video_state(lid) != "can":
+        raise HTTPException(400, "영상을 받을 수 있는 유튜브 강의가 아니에요")
+    m = store.meta(lid)
+    d = store.lecture_dir(lid)
+    audio = next(iter(d.glob("media.*")))
+    keep = d / ("audio" + audio.suffix)
+    audio.replace(keep)  # attach_video가 media.*를 정리하므로 잠깐 옮겨요
+    try:
+        ingest.attach_video(m.get("page_url") or m.get("source"), d, keep)
+    except Exception as e:
+        if keep.exists():
+            keep.replace(audio)
+        raise HTTPException(502, f"영상을 받지 못했어요: {e}") from e
+    return {"ok": True}
+
+
 @app.post("/api/lectures/{lid}/materials")
 async def materials(lid: str, file: UploadFile = File(...)):
     dest = store.lecture_dir(lid) / "materials"
@@ -436,6 +473,20 @@ def handnotes(lid: str, body: HandIn):
     def run(lid):
         store.update_meta(lid, status="필기 준비 중", error=None)
         notes.make_handnotes(lid, Path(body.file).name, lambda s: store.update_meta(lid, status=s))
+        store.update_meta(lid, status="완료")
+
+    jobs.put((run, (lid,)))
+    return {"queued": True}
+
+
+@app.post("/api/lectures/{lid}/papernotes")
+def papernotes(lid: str):
+    """강의자료 없이 받아쓰기만으로 줄 공책에 손글씨 필기."""
+    from . import paper
+
+    def run(lid):
+        store.update_meta(lid, status="필기 준비 중", error=None)
+        paper.make_papernotes(lid, lambda s: store.update_meta(lid, status=s))
         store.update_meta(lid, status="완료")
 
     jobs.put((run, (lid,)))

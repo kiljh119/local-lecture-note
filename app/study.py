@@ -1,5 +1,6 @@
 """받아쓰기로 학습 자료 만들기: 섹션 요약, 전체 요약, 핵심 개념, 퀴즈, 플래시카드, 마인드맵, 번역."""
 import random
+import re
 
 from . import config, llm, store
 
@@ -301,23 +302,60 @@ def dig_deeper(lid, term):
 
 
 # ---------- 7. 번역 (외국어 강의 → 한국어) ----------
-def translate_transcript(lid, progress=None, batch=40):
+def _translations(res, n):
+    """모델이 돌려준 여러 모양을 {번호: 번역}으로: [{"i":0,"ko":".."}] · {"0":".."} · {"translations":[..]} · [".."]"""
+    if isinstance(res, dict):
+        inner = next((v for v in res.values() if isinstance(v, list)), None)
+        if inner is not None and not all(str(k).isdigit() for k in res):
+            res = inner
+        else:
+            return {int(k): str(v) for k, v in res.items() if str(k).isdigit() and isinstance(v, (str, int, float))}
+    out = {}
+    if isinstance(res, list):
+        for j, r in enumerate(res):
+            if isinstance(r, dict):
+                k = r.get("i", r.get("id", r.get("index", j)))
+                v = r.get("ko") or r.get("text") or r.get("translation")
+                if v is not None and str(k).isdigit():
+                    out[int(k)] = str(v)
+            elif isinstance(r, str) and len(res) == n:
+                out[j] = r
+    return out
+
+
+def translate_transcript(lid, progress=None, batch=30):
     segs = store.read(lid, "transcript", [])
-    out = []
+    title = store.meta(lid).get("title", "")
+    out, translated = [], 0
     for i in range(0, len(segs), batch):
         if progress:
             progress(f"번역 중 ({i // batch + 1}/{(len(segs) + batch - 1) // batch})")
         part = segs[i : i + batch]
         numbered = "\n".join(f"{j}\t{s['text']}" for j, s in enumerate(part))
-        res = llm.ask_json(
-            "당신은 강의 전문 번역가입니다. 전공 용어는 한국어 번역 뒤 괄호에 원어를 남기세요.",
-            "다음 각 줄(번호\\t문장)을 자연스러운 한국어로 번역하세요.\n"
-            '형식: [{"i":0,"ko":"..."}] — 모든 번호를 빠짐없이.\n\n' + numbered,
-            max_tokens=4000,
-        )
-        ko = {int(r["i"]): r["ko"] for r in res if isinstance(r, dict) and "i" in r}
+        ko = {}
+        for _ in range(2):  # 형식이 틀리거나 빠진 줄이 많으면 한 번 더
+            try:
+                res = llm.ask_json(
+                    f"당신은 대학 강의 전문 번역가입니다. 강의 제목: '{title}'. 그 분야의 표준 한국어 전공 용어를 쓰고 "
+                    "(예: 선형대수의 elimination → 소거법), 처음 나오는 전공 용어는 괄호에 원어를 남기세요.",
+                    "다음 각 줄(번호\\t문장)을 자연스러운 한국어로 번역하세요. 모든 번호를 빠짐없이.\n"
+                    '형식: [{"i":0,"ko":"번역"}, {"i":1,"ko":"번역"}]\n\n' + numbered,
+                    max_tokens=4000,
+                )
+                got = _translations(res, len(part))
+            except llm.LLMError:
+                got = {}
+            ko.update(got)
+            if len(ko) >= len(part) * 0.8:
+                break
         for j, s in enumerate(part):
-            out.append({**s, "text": ko.get(j, s["text"]), "orig": s["text"]})
+            t = ko.get(j)
+            if t and re.search("[가-힣]", t):
+                translated += 1
+            out.append({**s, "text": t or s["text"], "orig": s["text"]})
+    if segs and translated < len(segs) * 0.5:
+        # 대부분 번역되지 않았는데 '완료'로 보이지 않게
+        raise llm.LLMError(f"번역이 거의 되지 않았어요 ({translated}/{len(segs)}줄). AI 모델 연결을 확인하고 '한국어로 번역'을 다시 눌러 주세요.")
     store.write(lid, "transcript_ko", out)
     return out
 
@@ -325,8 +363,15 @@ def translate_transcript(lid, progress=None, batch=40):
 # ---------- 전체 파이프라인 ----------
 def generate_all(lid, progress):
     m = store.meta(lid)
-    if m.get("language") and m["language"] != "ko" and not store.read(lid, "transcript_ko"):
-        translate_transcript(lid, progress)
+    ko = store.read(lid, "transcript_ko")
+    bad_ko = ko and sum(1 for s in ko if re.search("[가-힣]", s.get("text", ""))) < len(ko) * 0.5  # 예전 버그로 영어 그대로 저장된 번역
+    if m.get("language") and m["language"] != "ko" and (not ko or bad_ko):
+        try:
+            translate_transcript(lid, progress)
+        except llm.LLMError as e:  # 번역이 안 돼도 학습자료(한국어)는 원문으로 계속 만들어요
+            print(f"[study] 번역 실패, 원문으로 계속: {e}")
+            if bad_ko:
+                (store.lecture_dir(lid) / "transcript_ko.json").unlink(missing_ok=True)
     make_sections(lid, progress)
     steps = [
         ("요약 노트 작성 중", make_summary),

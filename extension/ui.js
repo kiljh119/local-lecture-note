@@ -11,26 +11,36 @@ LN.mountButton = function ({ site }) {
   root.innerHTML = `<style>
     :host { all: initial; }
     .wrap { position: fixed; z-index: 2147483647; display: flex; align-items: center; gap: 8px; flex-direction: row-reverse;
-      font: 13px/1.4 "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif; color: #1d1d1b; user-select: none; }
-    .dot { width: 46px; height: 46px; border-radius: 50%; background: #4f4dc4; color: #fff; display: grid; place-items: center;
-      box-shadow: 0 2px 8px rgba(55,53,47,.18); cursor: grab; position: relative; flex: none; }
-    .dot .prog { position: absolute; inset: -3px; border-radius: 50%; }
-    .big { width: 22px; height: 22px; } .row { display: none; background: #fffdf9; border: 1px solid #ece8e0; border-radius: 14px; padding: 8px 10px; box-shadow: 0 3px 14px rgba(0,0,0,.22);
-      align-items: center; gap: 8px; max-width: 460px; }
+      font: 13px/1.4 "Pretendard", "Segoe UI", "Malgun Gothic", system-ui, sans-serif; color: #16171a; user-select: none;
+      -webkit-font-smoothing: antialiased; }
+    .dot { width: 44px; height: 44px; border-radius: 12px; background: #5e61d8; color: #fff; display: grid; place-items: center;
+      box-shadow: 0 1px 0 rgba(255,255,255,.18) inset, 0 4px 14px rgba(20,20,40,.28); cursor: grab; position: relative; flex: none;
+      transition: transform 120ms, background 120ms; }
+    .dot:hover { background: #4d50c8; transform: translateY(-1px); }
+    .dot .prog { position: absolute; inset: -4px; width: calc(100% + 8px); height: calc(100% + 8px); }
+    .big { width: 20px; height: 20px; }
+    .row { display: none; background: #ffffff; border: 1px solid #e8e8ec; border-radius: 10px; padding: 7px 8px 7px 12px;
+      box-shadow: 0 8px 28px rgba(0,0,0,.14); align-items: center; gap: 8px; max-width: 460px; }
     .wrap:hover .row, .wrap.pinned .row { display: flex; }
     .info { display: flex; flex-direction: column; min-width: 0; }
-    .t { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
-    .s { color: #6b6a64; font-size: 12px; }
-    button, select { font: inherit; border: 1px solid #d8d5cc; background: #fff; border-radius: 8px; padding: 4px 9px; cursor: pointer; color: #1d1d1b; }
-    button.p { background: #4f4dc4; border-color: #4f4dc4; color: #fff; font-weight: 700; }
-    button:disabled { opacity: .5; cursor: default; }
-    .warn { color: #b4532a; }
+    .t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; letter-spacing: -.01em; }
+    .s { color: #62666e; font-size: 12px; }
+    button, select { font: inherit; font-size: 12.5px; border: 1px solid #dcdce1; background: #fff; border-radius: 7px; padding: 4px 9px; cursor: pointer; color: #16171a; }
+    button:hover { background: #eeeef1; }
+    button.p { background: #5e61d8; border-color: #5e61d8; color: #fff; font-weight: 600; }
+    button.p:hover { background: #4d50c8; }
+    button:disabled { opacity: .45; cursor: default; }
+    .warn { color: #d14343; }
     @media (prefers-color-scheme: dark) {
-      .row { background: #26272a; color: #eee; } .s { color: #aaa; }
-      button, select { background: #333; color: #eee; border-color: #555; }
+      .wrap { color: #ecedee; }
+      .dot { background: #7c7ff2; } .dot:hover { background: #8f92f7; }
+      .row { background: #141518; border-color: #2e3036; box-shadow: 0 8px 28px rgba(0,0,0,.5); } .s { color: #9a9ea6; }
+      button, select { background: #1a1b1f; color: #ecedee; border-color: #2e3036; } button:hover { background: #1e2024; }
+      button.p { background: #7c7ff2; border-color: #7c7ff2; } button.p:hover { background: #8f92f7; }
+      .warn { color: #eb6a6a; }
     }
   </style>
-  <div class="wrap" id="w"><div class="dot" id="dot" title="로컬 강의노트"><svg class="prog" viewBox="0 0 52 52"><circle id="pc" cx="26" cy="26" r="24" fill="none" stroke="#e8a87c" stroke-width="3" stroke-dasharray="0 151" transform="rotate(-90 26 26)"/></svg><span id="ic"></span></div>
+  <div class="wrap" id="w"><div class="dot" id="dot" title="로컬 강의노트"><svg class="prog" viewBox="0 0 52 52"><rect id="pc" x="1.5" y="1.5" width="49" height="49" rx="14" fill="none" stroke="#4cb782" stroke-width="2.5" pathLength="151" stroke-dasharray="0 151"/></svg><span id="ic"></span></div>
     <div class="row"><div class="info"><span class="t" id="t">강의 확인 중…</span><span class="s" id="s"></span></div>
       <select id="lang" title="받아쓰기 언어"><option value="">언어 자동</option><option value="ko">한국어</option><option value="en">영어</option><option value="ja">일본어</option><option value="zh">중국어</option></select>
       <span id="btns"></span></div></div>`;

@@ -1,6 +1,6 @@
 ﻿; 로컬 강의노트 설치 프로그램 (Inno Setup 6) — 빌드: packaging\build.bat
 #define AppName "로컬 강의노트"
-#define AppVersion "0.7.2"
+#define AppVersion "0.7.3"
 #define AppExe "LocalLectureNote.exe"
 #ifndef DistDir
   #define DistDir GetEnv("USERPROFILE") + "\.lecturenote\build\dist\LocalLectureNote"
@@ -25,7 +25,7 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-CloseApplications=yes
+CloseApplications=force
 
 [Languages]
 Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
@@ -63,6 +63,8 @@ var R: Integer;
 begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, R);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM llama-server.exe', '', SW_HIDE, ewWaitUntilTerminated, R);
+  { 받아쓰기 중이던 프로그램은 GPU 메모리를 놓는 데 몇 초 걸려요. 파일을 놓을 때까지 기다려요 }
+  Sleep(4000);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
