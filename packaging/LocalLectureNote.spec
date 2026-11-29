@@ -17,7 +17,8 @@ hiddenimports = ["app.runtime", "app.notes", "app.review", "app.course", "app.ra
 hiddenimports += collect_submodules("uvicorn")
 hiddenimports += collect_submodules("yt_dlp")
 
-for pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "tokenizers", "av", "pymupdf", "pptx", "docx", "huggingface_hub"):
+for pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "tokenizers", "av", "pymupdf", "pptx", "docx", "huggingface_hub",
+            "webview", "clr_loader", "pythonnet"):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b

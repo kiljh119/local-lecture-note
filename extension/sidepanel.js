@@ -9,6 +9,9 @@ const SERVER = "http://127.0.0.1:8765";
 const cleanName = (n) => (n || "").replace(/^(\[[^\]]*\]\s*)+/, "").trim() || n;
 const fmtMin = (s) => (s ? `${Math.max(1, Math.round(s / 60))}분` : "");
 let tab = "home";
+// 강의노트 열기: 설치형 프로그램 창이 있으면 그 창에서, 없으면 새 탭 (백그라운드가 판단)
+const openInApp = (path) => send({ type: "openApp", path });
+send({ type: "hello" });
 
 // ---------- 캐시: 받아둔 데이터는 바로 보여주고, 오래됐으면 뒤에서 새로 받아 바뀐 경우만 다시 그려요 ----------
 const mem = {};
@@ -174,7 +177,7 @@ async function renderNow(box) {
   box.querySelectorAll("[data-act]").forEach((b) => (b.onclick = async () => {
     const act = b.dataset.act;
     const { language, speed } = await chrome.storage.sync.get({ language: "", speed: "2" });
-    if (act === "open") return chrome.tabs.create({ url: `${SERVER}/?open=${L.id}` });
+    if (act === "open") return openInApp(`/?open=${L.id}`);
     b.disabled = true;
     if (act === "record") {
       const res = await send({ type: "recordStart", tabId: cur.tab.id, speed: +speed, language });
@@ -203,8 +206,8 @@ async function renderHome() {
     <h2>최근 강의</h2><div id="recent" class="card"><span class="spin"></span></div>`;
   renderNow($("#now"));
   document.querySelectorAll("[data-go]").forEach((el) => (el.onclick = () => document.querySelector(`.tabbar [data-tab="${el.dataset.go}"]`).click()));
-  document.querySelectorAll("[data-app]").forEach((el) => (el.onclick = () => chrome.tabs.create({ url: SERVER + el.dataset.app })));
-  $("#sf").onsubmit = (e) => { e.preventDefault(); const q = $("#sq").value.trim(); if (q) chrome.tabs.create({ url: `${SERVER}/?q=${encodeURIComponent(q)}` }); };
+  document.querySelectorAll("[data-app]").forEach((el) => (el.onclick = () => openInApp(el.dataset.app)));
+  $("#sf").onsubmit = (e) => { e.preventDefault(); const q = $("#sq").value.trim(); if (q) openInApp(`/?q=${encodeURIComponent(q)}`); };
   api("/api/review/today").then((r) => { if (r?.ok) { const n = r.data.due.length + r.data.new.length; if (n) { $("#due-n").hidden = false; $("#due-n").textContent = n; } } });
   api("/api/lectures").then((r) => {
     if (!$("#recent")) return;
@@ -213,7 +216,7 @@ async function renderHome() {
     $("#recent").innerHTML = ls.length ? `<div class="list">${ls.map((l) => `<div class="item" data-lid="${l.id}" style="cursor:pointer"><div class="grow"><div class="title">${esc(l.title)}</div>
       <div class="muted">${esc(l.course || "")}${l.duration ? " · " + fmtMin(l.duration) : ""}</div></div>
       ${l.status === "완료" ? `<span class="tag ok">완료</span>` : l.status === "실패" ? `<span class="tag warn">실패</span>` : `<span class="tag">${l.progress || 0}%</span>`}</div>`).join("")}</div>` : `<div class="muted">아직 받아쓴 강의가 없어요</div>`;
-    document.querySelectorAll("[data-lid]").forEach((el) => (el.onclick = () => chrome.tabs.create({ url: `${SERVER}/?open=${el.dataset.lid}` })));
+    document.querySelectorAll("[data-lid]").forEach((el) => (el.onclick = () => openInApp(`/?open=${el.dataset.lid}`)));
   });
   const drawDue = ({ items }) => {
     if (!$("#due")) return; // 그새 다른 탭으로 옮겼으면 그만
@@ -340,7 +343,7 @@ async function renderSettings() {
   api("/api/health").then((h) => $("#srv") && ($("#srv").innerHTML = serverCard(h)));
   $("#test").onclick = () => send({ type: "testNotify" });
   $("#clear").onclick = async () => { if (confirm("확장 데이터를 지울까요?")) { await chrome.storage.local.clear(); await chrome.storage.sync.clear(); renderSettings(); } };
-  document.querySelectorAll("[data-app]").forEach((el) => (el.onclick = () => chrome.tabs.create({ url: SERVER + el.dataset.app })));
+  document.querySelectorAll("[data-app]").forEach((el) => (el.onclick = () => openInApp(el.dataset.app)));
 }
 
 // 탭 전환은 바로 그리고, 서버 상태 점은 따로(기다리지 않음) 갱신해요

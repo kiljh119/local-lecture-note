@@ -71,7 +71,54 @@ def _progress(lid):
 @app.get("/api/ping")
 def ping():
     """확장용 가벼운 생존 확인 (LLM은 묻지 않아요)."""
+    return {"ok": True, "desktop": getattr(app.state, "desktop", None) is not None}
+
+
+# ---------- 프로그램 창 · 크롬 확장 연결 ----------
+class OpenIn(BaseModel):
+    path: str = "/"
+
+
+@app.post("/api/app/show")
+def app_show(body: OpenIn | None = None):
+    """프로그램 창을 앞으로 (확장의 '결과 보기'도 여기로 와요). 창이 없으면 handled=False."""
+    desk = getattr(app.state, "desktop", None)
+    path = body.path if body else None
+    if not desk or not desk.window:
+        return {"handled": False}
+    if path and not path.startswith("/"):
+        raise HTTPException(400)
+    desk.show(path if path and path != "/" else None)
+    return {"handled": True}
+
+
+_ext_seen = {}
+
+
+class ExtHello(BaseModel):
+    version: str = ""
+    browser: str = ""
+
+
+@app.post("/api/ext/hello")
+def ext_hello(body: ExtHello):
+    """크롬 확장이 켜질 때·주기적으로 알려와요 → 앱에서 '연결됨' 표시."""
+    import time as _t
+
+    _ext_seen.update(version=body.version, browser=body.browser, last=_t.time())
     return {"ok": True}
+
+
+@app.get("/api/ext/status")
+def ext_status():
+    import time as _t
+
+    from . import runtime
+
+    last = _ext_seen.get("last")
+    connected = bool(last and _t.time() - last < 15 * 60)
+    return {"connected": connected, "version": _ext_seen.get("version"), "last": last,
+            "dir": str(runtime.extension_dir() or ""), "desktop": getattr(app.state, "desktop", None) is not None}
 
 
 # ---------- 설치형: 처음 설정 마법사 ----------
@@ -127,6 +174,20 @@ def runtime_extension():
     from . import runtime
 
     return runtime.open_extension_install()
+
+
+@app.post("/api/runtime/extension/folder")
+def runtime_extension_folder():
+    """확장 폴더를 탐색기로 열어요."""
+    import subprocess
+
+    from . import runtime
+
+    d = runtime.extension_dir()
+    if not d:
+        return {"ok": False}
+    subprocess.Popen(["explorer", str(d)])
+    return {"ok": True, "path": str(d)}
 
 
 @app.get("/api/health")

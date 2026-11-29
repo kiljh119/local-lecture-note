@@ -764,6 +764,49 @@ async function renderSettings() {
 }
 $("#btn-settings").onclick = renderSettings;
 
+// ---------- 크롬 확장 연결 ----------
+async function renderExtension() {
+  const st = await api("/api/ext/status");
+  const ago = st.last ? Math.max(0, Math.round((Date.now() / 1000 - st.last) / 60)) : null;
+  showRange(`<div class="eyebrow">프로그램 ↔ 크롬</div><div class="head"><h1>크롬 확장 연결</h1></div>
+    <p class="muted">크롬 확장을 깔면 고려대 LMS·유튜브에서 강의를 바로 이 프로그램으로 보내고, 과제 마감을 크롬 옆 사이드 패널에서 볼 수 있어요.</p>
+
+    <div class="card"><div class="field"><div class="lbl">연결 상태</div><div>${st.connected
+      ? `<span class="result-ok">${ic("check")} 연결됨</span> <span class="muted small">· 확장 ${esc(st.version || "")} · ${ago === 0 ? "방금" : ago + "분 전"} 확인</span>`
+      : `<span class="muted">아직 연결된 확장이 없어요</span> <span class="muted small">· 확장을 설치하고 크롬을 켜 두면 몇 초 안에 연결돼요</span>`}</div></div>
+      <div class="field"><div class="lbl">확장 폴더</div><div><code>${esc(st.dir || "찾지 못함")}</code></div></div>
+      <div class="toolbar" style="margin:12px 0 0"><button class="primary" id="ex-open">${ic("link")}크롬 확장 페이지 열기 + 경로 복사</button>
+        <button id="ex-folder">${ic("folder")}폴더 열기</button><button id="ex-refresh">${ic("refresh")}상태 새로고침</button><span id="ex-msg" class="small muted"></span></div></div>
+
+    <h3>설치하기 (처음 한 번, 1분)</h3>
+    <div class="card"><ol class="steps">
+      <li>위의 <b>크롬 확장 페이지 열기</b>를 눌러요. 크롬에 확장 프로그램 페이지가 열리고 폴더 경로가 복사돼요.</li>
+      <li>크롬 오른쪽 위 <b>개발자 모드</b>를 켜요.</li>
+      <li>왼쪽 위 <b>압축해제된 확장 프로그램 로드</b>를 누르고, 폴더 선택 창 주소창에 <b>Ctrl+V</b> → Enter → <b>폴더 선택</b>.</li>
+      <li>크롬 툴바의 퍼즐 아이콘에서 <b>로컬 강의노트</b>를 고정해요. 아이콘을 누르면 사이드 패널이 열려요.</li>
+      <li>이미 열어 둔 LMS 탭이 있으면 한 번 새로고침해요.</li>
+    </ol>
+    <p class="muted small">크롬은 보안 정책상 웹스토어 밖 확장을 프로그램이 대신 설치할 수 없어서, 2·3번은 직접 눌러야 해요. 예전에 다른 폴더에서 로드한 확장이 있으면 먼저 삭제하세요.</p></div>
+
+    <h3>이렇게 같이 써요</h3>
+    <div class="card">
+      <div class="field"><div class="lbl">강의 보내기</div><div>LMS 강의 페이지나 유튜브 영상 오른쪽 아래 버튼 → <b>전사</b>. 이 프로그램이 받아서 받아쓰기·정리를 해요. 크롬 탭은 닫아도 돼요.</div></div>
+      <div class="field"><div class="lbl">결과 보기</div><div>확장의 <b>결과 보기</b>를 누르면 이 프로그램 창에서 그 강의가 열려요.</div></div>
+      <div class="field"><div class="lbl">일괄 받아쓰기</div><div>사이드 패널 <b>내 과목</b> → 과목 → 녹화 강의 체크 → <b>선택 강의 받아쓰기</b>.</div></div>
+      <div class="field"><div class="lbl">과제·마감</div><div>LMS를 열면 마감이 이 프로그램의 <b>일정·과제</b>로 들어오고, 3일 전·1일 전·3시간 전에 크롬 알림이 와요.</div></div>
+      <div class="field"><div class="lbl">단축키</div><div><code>Alt+Shift+L</code> — 지금 보는 강의 바로 전사</div></div>
+      <div class="field"><div class="lbl">주의</div><div>확장은 이 프로그램이 켜져 있어야 동작해요. 창을 닫아도 트레이(작업 표시줄 오른쪽)에 남아 있으니 괜찮아요. 완전히 끄려면 트레이 아이콘 → 종료.</div></div>
+    </div>`);
+  document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b.id === "btn-ext"));
+  $("#ex-open").onclick = async () => { const r = await api("/api/runtime/extension", { method: "POST" }); $("#ex-msg").textContent = r.ok ? (r.chrome ? "크롬을 열고 경로를 복사했어요" : "경로를 복사했어요 (크롬을 찾지 못했어요)") : r.error; };
+  $("#ex-folder").onclick = () => api("/api/runtime/extension/folder", { method: "POST" });
+  $("#ex-refresh").onclick = renderExtension;
+}
+$("#btn-ext").onclick = renderExtension;
+function refreshExtDot() {
+  api("/api/ext/status").then((s) => { const d = $("#ext-dot"); d.textContent = s.connected ? "연결됨" : ""; }).catch(() => {});
+}
+
 // ---------- 처음 설정 마법사 (설치형) ----------
 const gb = (b) => (b / 1e9).toFixed(b > 1e9 ? 1 : 2) + "GB";
 async function renderSetup() {
@@ -851,6 +894,11 @@ refreshHealth();
 refreshBadges();
 if (location.hash === "#settings") setTimeout(renderSettings, 300);
 if (location.hash === "#setup") setTimeout(renderSetup, 300);
+if (location.hash === "#extension") setTimeout(renderExtension, 300);
+refreshExtDot();
+setInterval(refreshExtDot, 60000);
+// 프로그램 창에서 주소(#…)만 바뀌어도 해당 화면으로
+addEventListener("hashchange", () => ({ "#setup": renderSetup, "#extension": renderExtension, "#settings": renderSettings, "#review": () => $("#btn-review").click(), "#schedule": () => $("#btn-sched").click() })[location.hash]?.());
 const qParam = new URLSearchParams(location.search).get("q");
 if (qParam) setTimeout(() => { $("#search-in").value = qParam; $("#search-form").requestSubmit(); }, 300);
 if (location.hash === "#review") setTimeout(() => $("#btn-review").click(), 300);

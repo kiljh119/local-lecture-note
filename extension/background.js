@@ -15,6 +15,22 @@ async function callApi(path, method = "GET", body) {
   }
 }
 
+// ---- 강의노트 열기: 설치형 프로그램 창이 있으면 거기서, 없으면 새 탭 ----
+async function openApp(path) {
+  const r = await callApi("/api/app/show", "POST", { path });
+  if (!r.ok || !r.data.handled) chrome.tabs.create({ url: SERVER + path });
+}
+
+// ---- 앱에 "확장 연결됨" 알리기 (앱의 크롬 확장 화면에 표시) ----
+function hello() {
+  callApi("/api/ext/hello", "POST", { version: chrome.runtime.getManifest().version, browser: navigator.userAgent.match(/(Edg|Chrome)\/[\d.]+/)?.[0] || "" });
+}
+chrome.runtime.onStartup.addListener(hello);
+chrome.runtime.onInstalled.addListener(hello);
+chrome.alarms.create("hello", { periodInMinutes: 5 });
+chrome.alarms.onAlarm.addListener((a) => a.name === "hello" && hello());
+hello();
+
 // ---- 툴바 배지: 진행률 %, REC, ✓, ! ----
 function badge(tabId, text, color) {
   chrome.action.setBadgeText({ tabId, text });
@@ -35,7 +51,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
   const tabId = sender.tab?.id;
   switch (m.type) {
     case "api": callApi(m.path, m.method, m.body).then(reply); return true;
-    case "openApp": chrome.tabs.create({ url: SERVER + (m.lectureId ? `/?open=${m.lectureId}` : m.hash ? `/#${m.hash}` : "/") }); break;
+    case "openApp": openApp(m.path || (m.lectureId ? `/?open=${m.lectureId}` : m.hash ? `/#${m.hash}` : "/")); break;
     case "track": badgeFor(tabId, m.lecture); break;
     case "detected": detected[tabId] = m.item; waiters[tabId]?.(m.item); break;
     case "bulkOne": bulkOne(m).then(reply); return true;
@@ -43,6 +59,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
       chrome.downloads.download({ url: m.url, filename: m.filename.replace(/[\\:*?"<>|]/g, "_"), conflictAction: "uniquify" },
         (id) => reply({ ok: !!id && !chrome.runtime.lastError }));
       return true;
+    case "hello": hello(); break;
     case "testNotify": notify("test", "마감 알림 테스트", "이렇게 알려드려요. (D-1 · 과제 이름)"); break;
     case "recordStart": startRecording(m.tabId, m.speed, m.language).then(reply); return true;
     case "recordProgress": if (recording?.tabId === tabId) badge(tabId, "REC", "#c0392b"); break;
@@ -85,7 +102,7 @@ async function bulkOne({ url, title, course }) {
 function notify(id, title, message) {
   chrome.notifications.create(id + ":" + Date.now(), { type: "basic", iconUrl: "icon.png", title, message, priority: 2 });
 }
-chrome.notifications.onClicked.addListener(() => chrome.tabs.create({ url: SERVER + "/#schedule" }));
+chrome.notifications.onClicked.addListener(() => openApp("/#schedule"));
 chrome.alarms.create("deadlines", { periodInMinutes: 15, delayInMinutes: 1 });
 chrome.alarms.onAlarm.addListener(async (a) => {
   if (a.name !== "deadlines") return;
