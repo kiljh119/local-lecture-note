@@ -1,5 +1,5 @@
 // 서버 통신, 툴바 배지, 단축키, 비공개 유튜브 재생 녹음(offscreen)
-const SERVER = "http://localhost:8765";
+const SERVER = "http://127.0.0.1:8765";
 
 async function callApi(path, method = "GET", body) {
   try {

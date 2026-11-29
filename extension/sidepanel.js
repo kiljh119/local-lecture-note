@@ -5,15 +5,48 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const send = (m) => new Promise((r) => chrome.runtime.sendMessage(m, r));
 const api = (path, method, body) => send({ type: "api", path, method, body });
 const LMS = "https://mylms.korea.ac.kr";
-const SERVER = "http://localhost:8765";
+const SERVER = "http://127.0.0.1:8765";
 const cleanName = (n) => (n || "").replace(/^(\[[^\]]*\]\s*)+/, "").trim() || n;
 const fmtMin = (s) => (s ? `${Math.max(1, Math.round(s / 60))}분` : "");
 let tab = "home";
 
+// ---------- 캐시: 받아둔 데이터는 바로 보여주고, 오래됐으면 뒤에서 새로 받아 바뀐 경우만 다시 그려요 ----------
+const mem = {};
+async function swr(key, ttlMs, fetcher, onFresh) {
+  let c = mem[key];
+  if (!c) {
+    try { c = (await chrome.storage.session.get(key))[key]; } catch {}
+    if (c) mem[key] = c;
+  }
+  const refresh = () => {
+    if (mem[key]?.inflight) return mem[key].inflight;
+    const p = fetcher().then((data) => {
+      const changed = JSON.stringify(data) !== JSON.stringify(mem[key]?.data);
+      mem[key] = { t: Date.now(), data };
+      chrome.storage.session.set({ [key]: mem[key] }).catch(() => {});
+      return { data, changed };
+    }).finally(() => { if (mem[key]) delete mem[key].inflight; });
+    mem[key] = { ...(mem[key] || {}), inflight: p };
+    return p;
+  };
+  if (c?.data !== undefined) {
+    if (Date.now() - c.t > ttlMs) refresh().then((r) => r.changed && onFresh?.(r.data)).catch(() => {});
+    return c.data;
+  }
+  return (await refresh()).data;
+}
+async function clearCache() {
+  for (const k of Object.keys(mem)) delete mem[k];
+  try { await chrome.storage.session.clear(); } catch {}
+}
+const TTL = { courses: 30 * 60e3, todos: 3 * 60e3, modules: 10 * 60e3 };
+const getCourses = (onFresh) => swr("courses", TTL.courses, () => canvas("/api/v1/users/self/courses?enrollment_state=active&per_page=100", 3), onFresh);
+const getTodos = (onFresh) => swr("todos", TTL.todos, fetchTodos, onFresh);
+
 document.querySelectorAll("[data-ic]").forEach((el) => (el.outerHTML = ic(el.dataset.ic)));
 $("#logo").innerHTML = ic("book");
 $("#reload").innerHTML = ic("refresh");
-$("#reload").onclick = () => render();
+$("#reload").onclick = async () => { await clearCache(); render(); }; // 새로고침은 LMS에서 새로 받아요
 document.querySelectorAll(".tabbar button").forEach((b) => (b.onclick = () => {
   tab = b.dataset.tab;
   document.querySelectorAll(".tabbar button").forEach((x) => x.classList.toggle("on", x === b));
@@ -67,7 +100,7 @@ document.addEventListener("click", (e) => { if (e.target.closest("[data-open-lms
 
 // 과제·마감 (planner) — 홈·일정 공용, 로컬 앱 일정에도 반영
 async function fetchTodos() {
-  const courses = await canvas("/api/v1/users/self/courses?enrollment_state=active&per_page=100", 3);
+  const courses = await getCourses();
   const cname = Object.fromEntries(courses.map((c) => [c.id, cleanName(c.name)]));
   const start = new Date(Date.now() - 60 * 864e5).toISOString(), end = new Date(Date.now() + 180 * 864e5).toISOString();
   const raw = await canvas(`/api/v1/planner/items?start_date=${start}&end_date=${end}&per_page=100`, 5);
@@ -182,12 +215,12 @@ async function renderHome() {
       ${l.status === "완료" ? `<span class="tag ok">완료</span>` : l.status === "실패" ? `<span class="tag warn">실패</span>` : `<span class="tag">${l.progress || 0}%</span>`}</div>`).join("")}</div>` : `<div class="muted">아직 받아쓴 강의가 없어요</div>`;
     document.querySelectorAll("[data-lid]").forEach((el) => (el.onclick = () => chrome.tabs.create({ url: `${SERVER}/?open=${el.dataset.lid}` })));
   });
-  try {
-    const { items } = await fetchTodos();
-    const left = items.filter((x) => !x.submitted && x.due_ts && x.due_ts * 1000 > Date.now()).sort((a, b) => a.due_ts - b.due_ts).slice(0, 5);
+  const drawDue = ({ items }) => {
     if (!$("#due")) return; // 그새 다른 탭으로 옮겼으면 그만
+    const left = items.filter((x) => !x.submitted && x.due_ts && x.due_ts * 1000 > Date.now()).sort((a, b) => a.due_ts - b.due_ts).slice(0, 5);
     $("#due").innerHTML = left.length ? `<div class="card list">${left.map(todoItem).join("")}</div>` : emptyCard("check", "남은 과제가 없어요", "");
-  } catch (e) { if ($("#due")) $("#due").innerHTML = lmsError(e); }
+  };
+  try { drawDue(await getTodos(drawDue)); } catch (e) { if ($("#due")) $("#due").innerHTML = lmsError(e); }
 }
 
 // ---------- 일정 (과제 필터·정렬) ----------
@@ -202,8 +235,10 @@ async function renderTodo() {
   $("#period").value = o.tPeriod; $("#sort").value = o.tSort;
   $("#period").onchange = () => { chrome.storage.local.set({ tPeriod: $("#period").value }); renderTodo(); };
   $("#sort").onchange = () => { chrome.storage.local.set({ tSort: $("#sort").value }); renderTodo(); };
-  let items;
-  try { ({ items } = await fetchTodos()); } catch (e) { $("#list").innerHTML = lmsError(e); return; }
+  const draw = ({ items }) => { if ($("#list") && tab === "todo") drawTodoList(items, o); };
+  try { draw(await getTodos(draw)); } catch (e) { if ($("#list")) $("#list").innerHTML = lmsError(e); }
+}
+function drawTodoList(items, o) {
   const now = Date.now(), endToday = new Date().setHours(23, 59, 59, 999);
   const weekEnd = (() => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + 7 - ((d.getDay() + 6) % 7)); return d.getTime(); })();
   const due = (x) => (x.due_ts ? x.due_ts * 1000 : null);
@@ -217,7 +252,8 @@ async function renderTodo() {
 async function renderCourses() {
   $("#main").innerHTML = `<h2>내 과목</h2><div id="cl"><div class="card wash"><span class="spin"></span> 불러오는 중</div></div>`;
   let courses;
-  try { courses = await canvas("/api/v1/users/self/courses?enrollment_state=active&per_page=100", 3); } catch (e) { $("#cl").innerHTML = lmsError(e); return; }
+  try { courses = await getCourses(); } catch (e) { $("#cl").innerHTML = lmsError(e); return; }
+  if (!$("#cl")) return;
   $("#cl").innerHTML = `<div class="search" style="margin-bottom:10px"><input id="cq" placeholder="과목 이름 검색"></div>` +
     courses.map((c) => `<div class="card hover course" data-id="${c.id}" data-name="${esc(cleanName(c.name))}"><div class="title">${esc(cleanName(c.name))}</div><div class="muted">${esc(c.course_code || "")}</div></div>`).join("");
   $("#cq").oninput = () => document.querySelectorAll(".course").forEach((el) => (el.hidden = !el.dataset.name.toLowerCase().includes($("#cq").value.toLowerCase())));
@@ -228,7 +264,8 @@ async function renderCourse(id, name) {
   $("#main").innerHTML = `<button id="back">${ic("left")}내 과목</button><h2>${esc(name)}</h2><div id="cd"><div class="card wash"><span class="spin"></span> 모듈 불러오는 중</div></div>`;
   $("#back").onclick = renderCourses;
   let modules;
-  try { modules = await canvas(`/api/v1/courses/${id}/modules?include[]=items&per_page=50`, 4); } catch (e) { $("#cd").innerHTML = lmsError(e); return; }
+  try { modules = await swr("mod:" + id, TTL.modules, () => canvas(`/api/v1/courses/${id}/modules?include[]=items&per_page=50`, 4)); } catch (e) { $("#cd").innerHTML = lmsError(e); return; }
+  if (!$("#cd")) return;
   const lectures = [], files = [];
   for (const m of modules) for (const it of m.items || []) {
     if (it.type === "ExternalTool" && /lecture_attendance|commons|kucom/.test((it.external_url || "") + (it.url || ""))) lectures.push({ ...it, module: m.name });
@@ -281,11 +318,11 @@ async function renderCourse(id, name) {
 // ---------- 설정 ----------
 async function renderSettings() {
   const s = await chrome.storage.sync.get({ notify: true, notifyD3: true, notifyD1: true, notify3h: true, speed: "2", language: "" });
-  const health = await api("/api/health");
-  $("#main").innerHTML = `<h2>설정</h2>
-    <div class="eyebrow">로컬 서버</div><div class="card">${health?.ok
+  const serverCard = (health) => health?.ok
       ? `<div class="row">${ic("check")}<div class="grow"><div class="title">연결됨</div><div class="muted">LLM: ${health.data.llm.ok ? esc(health.data.llm.configured) : "<span class='warn-text'>LLM 서버 꺼짐 — 강의노트 설정에서 확인하세요</span>"}</div></div></div>`
-      : `<div class="row">${ic("alert")}<div class="grow"><div class="title warn-text">꺼져 있어요</div><div class="muted">강의노트 폴더의 start.bat을 실행하세요.</div></div></div>`}
+      : `<div class="row">${ic("alert")}<div class="grow"><div class="title warn-text">꺼져 있어요</div><div class="muted">강의노트 폴더의 start.bat을 실행하세요.</div></div></div>`;
+  $("#main").innerHTML = `<h2>설정</h2>
+    <div class="eyebrow">로컬 서버</div><div class="card"><div id="srv"><span class="spin"></span> 확인 중</div>
       <div class="actions"><button data-app="/#settings">${ic("settings")}LLM·받아쓰기 설정 열기</button></div></div>
     <div class="eyebrow">마감 알림</div><div class="card">
       <label class="chk"><input type="checkbox" id="notify">알림 켜기</label>
@@ -300,16 +337,21 @@ async function renderSettings() {
       <div class="actions"><button id="clear">${ic("x")}확장 데이터 지우기</button></div></div>`;
   for (const k of ["notify", "notifyD3", "notifyD1", "notify3h"]) { $("#" + k).checked = s[k]; $("#" + k).onchange = () => chrome.storage.sync.set({ [k]: $("#" + k).checked }); }
   for (const k of ["speed", "language"]) { $("#" + k).value = s[k]; $("#" + k).onchange = () => chrome.storage.sync.set({ [k]: $("#" + k).value }); }
+  api("/api/health").then((h) => $("#srv") && ($("#srv").innerHTML = serverCard(h)));
   $("#test").onclick = () => send({ type: "testNotify" });
   $("#clear").onclick = async () => { if (confirm("확장 데이터를 지울까요?")) { await chrome.storage.local.clear(); await chrome.storage.sync.clear(); renderSettings(); } };
   document.querySelectorAll("[data-app]").forEach((el) => (el.onclick = () => chrome.tabs.create({ url: SERVER + el.dataset.app })));
 }
 
-async function render() {
-  const h = await api("/api/health");
-  $("#dot").className = "dot " + (h?.ok ? "ok" : "bad");
+// 탭 전환은 바로 그리고, 서버 상태 점은 따로(기다리지 않음) 갱신해요
+function render() {
   ({ home: renderHome, courses: renderCourses, todo: renderTodo, settings: renderSettings })[tab]();
 }
+function checkServer() {
+  api("/api/ping").then((h) => ($("#dot").className = "dot " + (h?.ok ? "ok" : "bad")));
+}
+checkServer();
+setInterval(checkServer, 30000);
 // 탭을 바꾸거나 페이지가 바뀌면 "지금 보는 강의"를 다시 확인
 chrome.tabs.onActivated.addListener(() => tab === "home" && $("#now") && renderNow($("#now")));
 chrome.tabs.onUpdated.addListener((_id, info) => info.status === "complete" && tab === "home" && $("#now") && setTimeout(() => renderNow($("#now")), 1500));

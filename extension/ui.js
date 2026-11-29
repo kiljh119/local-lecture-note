@@ -1,6 +1,6 @@
 // 오른쪽 아래 플로팅 버튼: 접으면 동그라미, 마우스를 올리면 정보·버튼이 펼쳐져요. 끌어서 옮길 수 있어요.
 window.LN = window.LN || {};
-LN.SERVER = "http://localhost:8765";
+LN.SERVER = "http://127.0.0.1:8765";
 LN.fmtMin = (sec) => (sec ? `${Math.max(1, Math.round(sec / 60))}분` : "");
 
 LN.mountButton = function ({ site }) {

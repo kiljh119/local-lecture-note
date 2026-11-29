@@ -68,6 +68,12 @@ def _progress(lid):
 
 
 # ---------- 강의 ----------
+@app.get("/api/ping")
+def ping():
+    """확장용 가벼운 생존 확인 (LLM은 묻지 않아요)."""
+    return {"ok": True}
+
+
 @app.get("/api/health")
 def health():
     return {"llm": llm.health(), "whisper": ingest.whisper_status(), "data_dir": str(config.DATA_DIR)}
@@ -93,6 +99,7 @@ class SettingsIn(BaseModel):
 def settings_save(body: SettingsIn):
     before = config.all_settings()
     s = config.save(**{k: v for k, v in body.model_dump().items() if v is not None})
+    llm._health_cache["t"] = 0  # 바뀐 LLM 설정으로 다시 확인
     if any(s[k] != before[k] for k in ("whisper_model", "whisper_device", "whisper_compute")):
         ingest.reset_whisper()
     return s

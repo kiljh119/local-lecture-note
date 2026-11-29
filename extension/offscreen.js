@@ -1,5 +1,5 @@
 // 탭 소리를 녹음하고(사용자에게도 계속 들리게), 끝나면 로컬 서버로 올려요
-const SERVER = "http://localhost:8765";
+const SERVER = "http://127.0.0.1:8765";
 let recorder = null, chunks = [], stream = null, ctx = null;
 
 chrome.runtime.onMessage.addListener((m, _s, reply) => {

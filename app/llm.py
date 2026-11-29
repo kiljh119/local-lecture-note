@@ -85,10 +85,24 @@ def list_models(url=None, api_key=None):
     return [m["id"] for m in r.json().get("data", [])]
 
 
+_health_cache = {"t": 0, "v": None}
+
+
 def health():
+    """LLM 서버 상태 (10초 캐시, 1.5초 안에 답 없으면 꺼진 것으로)."""
+    import time
+
+    if _health_cache["v"] and time.time() - _health_cache["t"] < 10:
+        return _health_cache["v"]
+    model = config.get("llm_model")
     try:
-        ids = list_models()
-        model = config.get("llm_model")
-        return {"ok": True, "models": ids, "configured": model, "loaded": model in ids}
+        url = config.get("llm_url").rstrip("/")
+        key = config.get("llm_api_key")
+        r = requests.get(f"{url}/models", headers={"Authorization": f"Bearer {key}"} if key else {}, timeout=1.5)
+        r.raise_for_status()
+        ids = [m["id"] for m in r.json().get("data", [])]
+        v = {"ok": True, "models": ids, "configured": model, "loaded": model in ids}
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": str(e), "configured": config.get("llm_model")}
+        v = {"ok": False, "error": str(e), "configured": model}
+    _health_cache.update(t=time.time(), v=v)
+    return v
