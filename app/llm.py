@@ -1,0 +1,94 @@
+"""OpenAI 호환 로컬 LLM 클라이언트."""
+import json
+import re
+
+import requests
+
+from . import config
+
+
+class LLMError(RuntimeError):
+    pass
+
+
+def _headers():
+    key = config.get("llm_api_key")
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def chat(messages, temperature=0.3, max_tokens=2048, json_mode=False):
+    url = config.get("llm_url").rstrip("/")
+    body = {
+        "model": config.get("llm_model"),
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    if config.get("llm_thinking_off"):
+        body["reasoning_effort"] = "none"  # Gemma 4 / Qwen3 생각 모드 끄기
+    try:
+        r = requests.post(f"{url}/chat/completions", json=body, headers=_headers(), timeout=900)
+    except requests.ConnectionError as e:
+        raise LLMError(
+            f"LLM 서버({url})에 연결할 수 없어요. LM Studio(또는 Ollama) 서버를 켜고 모델을 로드하세요. 설정 화면에서 주소를 확인할 수 있어요."
+        ) from e
+    if r.status_code == 400 and "reasoning" in r.text and "reasoning_effort" in body:
+        # 생각 모드 옵션을 모르는 서버면 빼고 다시
+        body.pop("reasoning_effort")
+        r = requests.post(f"{url}/chat/completions", json=body, headers=_headers(), timeout=900)
+    if r.status_code != 200:
+        raise LLMError(f"LLM 오류 {r.status_code}: {r.text[:300]}")
+    msg = r.json()["choices"][0]["message"]
+    text = msg.get("content") or ""
+    if not text.strip() and msg.get("reasoning_content"):
+        text = msg["reasoning_content"]
+    return text.strip()
+
+
+def ask(system, user, **kw):
+    return chat([{"role": "system", "content": system}, {"role": "user", "content": user}], **kw)
+
+
+def _extract_json(text):
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.M)
+    for opener, closer in (("[", "]"), ("{", "}")):
+        s, e = text.find(opener), text.rfind(closer)
+        if s != -1 and e > s:
+            cand = text[s : e + 1]
+            try:
+                return json.loads(cand)
+            except json.JSONDecodeError:
+                # 흔한 오류: 끝의 쉼표
+                try:
+                    return json.loads(re.sub(r",\s*([\]}])", r"\1", cand))
+                except json.JSONDecodeError:
+                    continue
+    raise LLMError("JSON 파싱 실패: " + text[:200])
+
+
+def ask_json(system, user, retries=2, **kw):
+    last = None
+    for _ in range(retries + 1):
+        out = ask(system + "\n반드시 유효한 JSON만 출력하세요. 설명이나 코드블록 없이.", user, **kw)
+        try:
+            return _extract_json(out)
+        except LLMError as e:
+            last = e
+    raise last
+
+
+def list_models(url=None, api_key=None):
+    url = (url or config.get("llm_url")).rstrip("/")
+    key = config.get("llm_api_key") if api_key is None else api_key
+    r = requests.get(f"{url}/models", headers={"Authorization": f"Bearer {key}"} if key else {}, timeout=4)
+    r.raise_for_status()
+    return [m["id"] for m in r.json().get("data", [])]
+
+
+def health():
+    try:
+        ids = list_models()
+        model = config.get("llm_model")
+        return {"ok": True, "models": ids, "configured": model, "loaded": model in ids}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e), "configured": config.get("llm_model")}

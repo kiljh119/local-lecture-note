@@ -1,0 +1,568 @@
+"""로컬 강의노트 서버. 실행: .venv\\Scripts\\python -m uvicorn app.main:app --port 8765"""
+import queue
+import re
+import shutil
+import threading
+import traceback
+from pathlib import Path
+
+import requests
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import config, course, ingest, llm, lms, rag, review, store, study
+
+app = FastAPI(title="로컬 강의노트")
+# 크롬 확장이 LMS 페이지에서 이 서버로 요청할 수 있게
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"chrome-extension://.*|https://mylms\.korea\.ac\.kr|http://localhost:\d+",
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+STATIC = Path(__file__).parent / "static"
+
+# ---------- 작업 큐 (GPU 하나라 순서대로 처리) ----------
+jobs: "queue.Queue[tuple]" = queue.Queue()
+course_jobs: dict = {}
+
+
+def _worker():
+    while True:
+        kind, args = jobs.get()
+        try:
+            kind(*args)
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            lid = args[0] if args and isinstance(args[0], str) else None
+            if lid and lid in {m["id"] for m in store.list_all()}:
+                store.update_meta(lid, status="실패", error=str(e)[:500])
+            elif lid in course_jobs:
+                course_jobs[lid].update(status="실패", error=str(e)[:500])
+
+
+threading.Thread(target=_worker, daemon=True).start()
+
+
+def _process(lid, media_path=None, url=None, language=None, media_url=None, time_scale=1.0):
+    d = store.lecture_dir(lid)
+    if url:
+        store.update_meta(lid, status="유튜브에서 받는 중")
+        media_path, title = ingest.download_youtube(url, d)
+        if store.meta(lid).get("title") in ("", None, "YouTube 강의"):
+            store.update_meta(lid, title=title)
+    if media_url:  # LMS 영상은 저장하지 않고 스트리밍으로 받아써요
+        store.update_meta(lid, media_url=media_url)
+    src = media_url or media_path
+    ingest.transcribe(lid, src, language, time_scale)
+    store.update_meta(lid, status="학습자료 만드는 중")
+    study.generate_all(lid, lambda s: store.update_meta(lid, status=s))
+    store.update_meta(lid, status="완료", progress=100)
+
+
+def _progress(lid):
+    return lambda s: store.update_meta(lid, status=s)
+
+
+# ---------- 강의 ----------
+@app.get("/api/health")
+def health():
+    return {"llm": llm.health(), "whisper": ingest.whisper_status()}
+
+
+# ---------- 설정 (LLM 서버·모델, 받아쓰기) ----------
+@app.get("/api/settings")
+def settings_get():
+    return config.all_settings()
+
+
+class SettingsIn(BaseModel):
+    llm_url: str | None = None
+    llm_model: str | None = None
+    llm_api_key: str | None = None
+    llm_thinking_off: bool | None = None
+    whisper_model: str | None = None
+    whisper_device: str | None = None
+    whisper_compute: str | None = None
+
+
+@app.post("/api/settings")
+def settings_save(body: SettingsIn):
+    before = config.all_settings()
+    s = config.save(**{k: v for k, v in body.model_dump().items() if v is not None})
+    if any(s[k] != before[k] for k in ("whisper_model", "whisper_device", "whisper_compute")):
+        ingest.reset_whisper()
+    return s
+
+
+class ModelsIn(BaseModel):
+    llm_url: str
+    llm_api_key: str = ""
+
+
+@app.post("/api/settings/models")
+def settings_models(body: ModelsIn):
+    """입력한 주소의 LLM 서버에 있는 모델 목록 (연결 확인용)."""
+    try:
+        return {"ok": True, "models": llm.list_models(body.llm_url, body.llm_api_key)}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"연결할 수 없어요: {e}"}
+
+
+@app.post("/api/settings/test")
+def settings_test():
+    """저장된 설정으로 짧은 한국어 문장을 만들어 봐요."""
+    import time as _t
+
+    t = _t.time()
+    try:
+        out = llm.ask("한 문장으로만 답하세요.", "광합성을 한 문장으로 설명해 주세요.", max_tokens=120)
+        return {"ok": True, "reply": out, "seconds": round(_t.time() - t, 1)}
+    except llm.LLMError as e:
+        return {"ok": False, "error": str(e)}
+
+
+@app.get("/api/lectures")
+def lectures():
+    return store.list_all()
+
+
+@app.post("/api/lectures/upload")
+async def upload(
+    file: UploadFile = File(...),
+    title: str = Form(""),
+    course_name: str = Form(""),
+    lecture_no: int | None = Form(None),
+    language: str = Form(""),
+    time_scale: float = Form(1.0),
+    source_url: str = Form(""),
+):
+    """파일 업로드. 확장이 녹음한 비공개 유튜브는 source_url·time_scale(배속)을 같이 보내요."""
+    src = f"{source_url} (재생 녹음 {time_scale:g}배속)" if source_url else f"파일: {file.filename}"
+    lid = store.create(title or Path(file.filename).stem, course_name, src, lecture_no)
+    if source_url:
+        store.update_meta(lid, key=lms.source_key(source_url), page_url=source_url)
+    dest = store.lecture_dir(lid) / ("media" + Path(file.filename).suffix.lower())
+    with dest.open("wb") as f:
+        shutil.copyfileobj(file.file, f)
+    jobs.put((_process, (lid, dest, None, language or None, None, time_scale)))
+    return store.meta(lid)
+
+
+def _find_by_key(key):
+    if not key:
+        return None
+    return next((m for m in store.list_all() if m.get("key") == key and m.get("status") != "실패"), None)
+
+
+@app.get("/api/lookup")
+def lookup(url: str):
+    """확장용: 이 페이지 강의를 이미 처리했는지/진행 중인지."""
+    key = lms.source_key(url)
+    m = _find_by_key(key)
+    info = {"key": key, "lecture": m}
+    if not m and key and key.startswith("kucom:"):
+        try:
+            c = lms.commons_media("kucom.korea.ac.kr", key.split(":", 1)[1])
+            info |= {"title": c["title"], "duration": c["duration"]}
+        except Exception:  # noqa: BLE001
+            pass
+    return info
+
+
+class UrlIn(BaseModel):
+    url: str
+    title: str = ""
+    course_name: str = ""
+    lecture_no: int | None = None
+    language: str = ""
+    force: bool = False  # 이미 처리한 강의도 다시
+    page_url: str = ""  # LMS 강의 페이지 (LMS에서 열기용)
+
+
+@app.post("/api/lectures/url")
+def add_url(body: UrlIn):
+    """유튜브 링크, 또는 고려대 Commons 강의 링크(kucom.korea.ac.kr/em/...)."""
+    key = lms.source_key(body.url)
+    if not key:
+        raise HTTPException(400, "유튜브 링크나 고려대 LMS 강의 링크를 넣어 주세요")
+    if not body.force and (dup := _find_by_key(key)):
+        return dup | {"duplicate": True}
+    c = lms.parse_commons_url(body.url)
+    if c:
+        info = lms.commons_media(*c)
+        lid = store.create(body.title or info["title"], body.course_name, f"LMS: {body.url}", body.lecture_no)
+        store.update_meta(lid, key=key, page_url=body.page_url or None)
+        jobs.put((_process, (lid, None, None, body.language or None, info["media_urls"][0])))
+        return store.meta(lid)
+    lid = store.create(body.title or "YouTube 강의", body.course_name, body.url, body.lecture_no)
+    store.update_meta(lid, key=key, page_url=body.url)
+    jobs.put((_process, (lid, None, body.url, body.language or None)))
+    return store.meta(lid)
+
+
+class LmsIn(BaseModel):
+    host: str
+    content_id: str
+    title: str = ""
+    course_name: str = ""
+    lecture_no: int | None = None
+    language: str = ""
+    force: bool = False
+    page_url: str = ""
+
+
+@app.post("/api/lectures/lms")
+def add_lms(body: LmsIn):
+    """크롬 확장이 보내는 LMS 강의."""
+    if body.host not in lms.COMMONS_HOSTS:
+        raise HTTPException(400, "지원하지 않는 LMS예요")
+    key = f"kucom:{body.content_id}"
+    if not body.force and (dup := _find_by_key(key)):
+        return dup | {"duplicate": True}
+    info = lms.commons_media(body.host, body.content_id)
+    lid = store.create(
+        body.title or info["title"], body.course_name, f"LMS: {body.host}/em/{body.content_id}", body.lecture_no
+    )
+    store.update_meta(lid, key=key, page_url=body.page_url or None)
+    jobs.put((_process, (lid, None, None, body.language or None, info["media_urls"][0])))
+    return store.meta(lid)
+
+
+@app.get("/api/lectures/{lid}")
+def lecture(lid: str):
+    m = store.meta(lid)
+    if not m:
+        raise HTTPException(404)
+    names = ["transcript", "transcript_ko", "sections", "summary", "concepts", "quiz", "flashcards", "mindmap",
+             "materials", "marks", "deeper"]
+    return {"meta": m, **{n: store.read(lid, n) for n in names}}
+
+
+class MetaIn(BaseModel):
+    title: str | None = None
+    course: str | None = None
+    lecture_no: int | None = None
+
+
+@app.patch("/api/lectures/{lid}")
+def edit(lid: str, body: MetaIn):
+    return store.update_meta(lid, **{k: v for k, v in body.model_dump().items() if v is not None})
+
+
+@app.delete("/api/lectures/{lid}")
+def remove(lid: str):
+    store.delete(lid)
+    return {"ok": True}
+
+
+@app.get("/api/lectures/{lid}/media")
+def media(lid: str, request: Request):
+    d = store.lecture_dir(lid)
+    for f in d.glob("media.*"):
+        return FileResponse(f)
+    url = store.meta(lid).get("media_url")
+    if not url:
+        raise HTTPException(404)
+    # LMS 영상: 학교 Referer를 붙여 중계 (탐색을 위해 Range 전달)
+    headers = {"User-Agent": "Mozilla/5.0"}
+    if ref := lms.referer_for(url):
+        headers["Referer"] = ref
+    if rng := request.headers.get("range"):
+        headers["Range"] = rng
+    up = requests.get(url, headers=headers, stream=True, timeout=30)
+    passthru = {k: v for k, v in up.headers.items() if k.lower() in ("content-length", "content-range", "accept-ranges", "content-type")}
+    return StreamingResponse(up.iter_content(256 * 1024), status_code=up.status_code, headers=passthru)
+
+
+@app.post("/api/lectures/{lid}/materials")
+async def materials(lid: str, file: UploadFile = File(...)):
+    dest = store.lecture_dir(lid) / "materials"
+    dest.mkdir(exist_ok=True)
+    p = dest / Path(file.filename).name
+    with p.open("wb") as f:
+        shutil.copyfileobj(file.file, f)
+    try:
+        return ingest.add_material(lid, p)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+REGEN = {
+    "sections": study.make_sections,
+    "summary": study.make_summary,
+    "concepts": study.make_concepts,
+    "quiz": lambda lid: study.make_quiz(lid, new_set=True),
+    "flashcards": study.make_flashcards,
+    "mindmap": study.make_mindmap,
+    "translate": study.translate_transcript,
+    "all": None,
+}
+
+
+@app.post("/api/lectures/{lid}/generate/{what}")
+def regenerate(lid: str, what: str):
+    if what not in REGEN:
+        raise HTTPException(400)
+
+    def run(lid):
+        store.update_meta(lid, status=f"{what} 다시 만드는 중", error=None)
+        if what == "all":
+            study.generate_all(lid, _progress(lid))
+        else:
+            REGEN[what](lid)
+        store.update_meta(lid, status="완료")
+
+    jobs.put((run, (lid,)))
+    return {"queued": True}
+
+
+class QuizIn(BaseModel):
+    difficulty: str = "보통"
+    n: int | None = None
+
+
+@app.post("/api/lectures/{lid}/quiz")
+def new_quiz(lid: str, body: QuizIn):
+    def run(lid):
+        store.update_meta(lid, status=f"퀴즈 만드는 중 ({body.difficulty})", error=None)
+        study.make_quiz(lid, n=body.n, new_set=True, difficulty=body.difficulty)
+        store.update_meta(lid, status="완료")
+
+    jobs.put((run, (lid,)))
+    return {"queued": True}
+
+
+class MarkIn(BaseModel):
+    kind: str  # concepts | quiz
+    key: str
+    value: str | None = None  # confused | known | wrong | guessed | right | None
+
+
+@app.post("/api/lectures/{lid}/marks")
+def mark(lid: str, body: MarkIn):
+    return review.set_mark(lid, body.kind, body.key, body.value)
+
+
+class TermIn(BaseModel):
+    term: str
+
+
+@app.post("/api/lectures/{lid}/deeper")
+def deeper(lid: str, body: TermIn):
+    try:
+        return study.dig_deeper(lid, body.term)
+    except llm.LLMError as e:
+        raise HTTPException(503, str(e)) from e
+
+
+@app.get("/api/lectures/{lid}/transcript.txt", response_class=PlainTextResponse)
+def transcript_txt(lid: str, ko: bool = False):
+    segs = (store.read(lid, "transcript_ko") if ko else None) or store.read(lid, "transcript", [])
+    return "\n".join(f"{study.fmt_time(s['start'])} {s['text']}" for s in segs)
+
+
+@app.get("/api/lectures/{lid}/transcript.json")
+def transcript_json(lid: str):
+    m = store.meta(lid)
+    segs = store.read(lid, "transcript", [])
+    return {
+        "title": m.get("title"), "source": m.get("source"), "language": m.get("language"),
+        "itemCount": len(segs),
+        "items": [{"index": i, "time": study.fmt_time(s["start"]), "start": s["start"], "end": s["end"], "text": s["text"]}
+                  for i, s in enumerate(segs)],
+    }
+
+
+@app.get("/api/search")
+def search_all(q: str, lecture_ids: str = ""):
+    """전 과목 받아쓰기 검색 (띄어쓰기 무시) → 강의·시간으로 바로 이동."""
+    needle = re.sub(r"\s+", "", q).lower()
+    if not needle:
+        return []
+    only = {x for x in lecture_ids.split(",") if x}
+    out = []
+    for m in store.list_all():
+        if only and m["id"] not in only:
+            continue
+        segs = store.read(m["id"], "transcript_ko") or store.read(m["id"], "transcript", []) or []
+        for i, s in enumerate(segs):
+            # 문장 경계에 걸친 단어도 찾도록 앞뒤 문장과 이어서 검사
+            window = s["text"] + (segs[i + 1]["text"] if i + 1 < len(segs) else "")
+            if needle in re.sub(r"\s+", "", s["text"]).lower() or (
+                needle in re.sub(r"\s+", "", window).lower() and needle not in re.sub(r"\s+", "", segs[i + 1]["text"]).lower()
+            ):
+                ctx = " ".join(x["text"] for x in segs[max(0, i - 1): i + 2])
+                out.append({"lecture_id": m["id"], "lecture": m["title"], "course": m.get("course"), "time": s["start"], "text": ctx})
+        if len(out) > 300:
+            break
+    return out[:300]
+
+
+@app.get("/api/lectures/{lid}/summary.md", response_class=PlainTextResponse)
+def summary_md(lid: str):
+    s = store.read(lid, "summary") or {}
+    return s.get("markdown", "")
+
+
+# ---------- 오늘 복습 ----------
+@app.get("/api/review/today")
+def review_today(lecture_ids: str = ""):
+    return review.today([x for x in lecture_ids.split(",") if x] or None)
+
+
+class RateIn(BaseModel):
+    card_id: str
+    rating: str | None = None  # 다시 | 어려웠어요 | 알아요 | 쉬웠어요
+    suspend: bool = False
+    restore: dict | None = None
+    undo: bool = False
+
+
+@app.post("/api/review/rate")
+def review_rate(body: RateIn):
+    if body.undo:
+        review.restore(body.card_id, body.restore)
+        return {"ok": True}
+    if body.suspend:
+        review.suspend(body.card_id)
+        return {"ok": True}
+    if body.rating not in review.RATINGS:
+        raise HTTPException(400)
+    return review.rate(body.card_id, body.rating)
+
+
+# ---------- LMS 일정·과제 (크롬 확장이 보내요) ----------
+class SchedIn(BaseModel):
+    school: str
+    courses: list[dict]
+    items: list[dict]
+
+
+@app.post("/api/schedule")
+def schedule_sync(body: SchedIn):
+    return review.save_schedule(body.school, body.courses, body.items)
+
+
+@app.get("/api/schedule")
+def schedule_get():
+    return review.schedule()
+
+
+class DoneIn(BaseModel):
+    id: str
+    done: bool = True
+
+
+@app.post("/api/schedule/done")
+def schedule_done(body: DoneIn):
+    review.mark_done(body.id, body.done)
+    return {"ok": True}
+
+
+@app.get("/api/lectures/{lid}/anki.txt", response_class=PlainTextResponse)
+def anki(lid: str):
+    cards = store.read(lid, "flashcards", [])
+    clean = lambda s: s.replace("\t", " ").replace("\n", "<br>")  # noqa: E731
+    return "#separator:tab\n#html:true\n" + "\n".join(f"{clean(c['front'])}\t{clean(c['back'])}" for c in cards)
+
+
+# ---------- 질문하기 ----------
+class AskIn(BaseModel):
+    lecture_ids: list[str]
+    question: str
+    history: list[dict] = []
+
+
+@app.post("/api/ask")
+def ask(body: AskIn):
+    try:
+        return rag.answer(body.lecture_ids, body.question, body.history)
+    except llm.LLMError as e:
+        raise HTTPException(503, str(e)) from e
+
+
+# ---------- 범위 전체 / 시험지 ----------
+class RangeIn(BaseModel):
+    lecture_ids: list[str]
+
+
+@app.post("/api/course/overview")
+def overview(body: RangeIn):
+    jid = "course-" + store.new_id()
+    course_jobs[jid] = {"status": "대기 중", "result": None}
+
+    def run(jid):
+        course_jobs[jid]["status"] = "만드는 중"
+        res = course.course_overview(body.lecture_ids, lambda s: course_jobs[jid].update(status=s))
+        course_jobs[jid].update(status="완료", result=res)
+
+    jobs.put((run, (jid,)))
+    return {"job": jid}
+
+
+class ExamIn(BaseModel):
+    lecture_ids: list[str]
+    n: int = 20
+    title: str = "모의고사"
+    past_exam_text: str = ""
+
+
+@app.post("/api/exams")
+def new_exam(body: ExamIn):
+    jid = "exam-" + store.new_id()
+    course_jobs[jid] = {"status": "대기 중", "result": None}
+
+    def run(jid):
+        course_jobs[jid]["status"] = "출제 중"
+        e = course.make_exam(
+            body.lecture_ids, body.n, body.title, body.past_exam_text, lambda s: course_jobs[jid].update(status=s)
+        )
+        course_jobs[jid].update(status="완료", result={"id": e["id"]})
+
+    jobs.put((run, (jid,)))
+    return {"job": jid}
+
+
+@app.post("/api/exams/past-exam-text")
+async def past_exam_text(file: UploadFile = File(...)):
+    tmp = Path(store.config.DATA_DIR) / "tmp"
+    tmp.mkdir(exist_ok=True)
+    p = tmp / Path(file.filename).name
+    with p.open("wb") as f:
+        shutil.copyfileobj(file.file, f)
+    try:
+        return {"text": "\n".join(x["text"] for x in ingest.extract_document(p))[:6000]}
+    finally:
+        p.unlink(missing_ok=True)
+
+
+@app.get("/api/jobs/{jid}")
+def job(jid: str):
+    if jid not in course_jobs:
+        raise HTTPException(404)
+    return course_jobs[jid]
+
+
+@app.get("/api/exams")
+def exams():
+    return course.list_exams()
+
+
+@app.get("/api/exams/{eid}")
+def exam(eid: str):
+    e = course.get_exam(eid)
+    if not e:
+        raise HTTPException(404)
+    return e
+
+
+@app.get("/exam/{eid}")
+def exam_page(eid: str):
+    return FileResponse(STATIC / "exam.html")
+
+
+app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")

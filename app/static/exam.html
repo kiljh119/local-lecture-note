@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>시험지</title>
+<style>
+  :root { --ink: #111; --line: #999; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #e9e8e4; color: var(--ink); font: 11pt/1.55 "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; }
+  .ctrl { position: sticky; top: 0; background: #fff; border-bottom: 1px solid #ccc; padding: 10px 16px; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; z-index: 5; }
+  .ctrl label { font-size: 13px; } .ctrl button { padding: 6px 14px; border-radius: 6px; border: 1px solid #4f4dc4; background: #4f4dc4; color: #fff; cursor: pointer; font: inherit; }
+  .page { width: 210mm; min-height: 297mm; margin: 16px auto; background: #fff; padding: 14mm 14mm 16mm; box-shadow: 0 1px 4px rgba(0,0,0,.15); }
+  header { border-bottom: 2px solid var(--ink); padding-bottom: 6px; margin-bottom: 10px; }
+  h1 { font-size: 18pt; text-align: center; margin: 0 0 4px; }
+  .meta { display: flex; justify-content: space-between; font-size: 10pt; }
+  .meta .who span { display: inline-block; min-width: 34mm; border-bottom: 1px solid var(--ink); margin: 0 6px 0 4px; }
+  .range { font-size: 9pt; color: #444; text-align: center; margin-bottom: 6px; }
+  .qs.two { column-count: 2; column-gap: 9mm; column-rule: 1px solid #bbb; }
+  .q { break-inside: avoid; margin-bottom: 12px; }
+  .q .n { font-weight: 700; }
+  .ch { margin: 3px 0 0 14px; } .ch div { margin: 1px 0; }
+  .blank { border-bottom: 1px solid var(--line); height: 9mm; margin: 2px 0 0 14px; }
+  .ans { margin: 4px 0 0 14px; padding: 4px 8px; background: #faf6ef; border-left: 2px solid #e8a87c; font-size: 9.5pt; }
+  .sheet table { width: 100%; border-collapse: collapse; } .sheet td, .sheet th { border: 1px solid #555; padding: 4px 6px; font-size: 10pt; text-align: left; }
+  @page { size: A4; margin: 0; }
+  @media print { body { background: #fff; } .ctrl { display: none; } .page { margin: 0; box-shadow: none; } }
+</style>
+</head>
+<body>
+<div class="ctrl">
+  <label>보기:
+    <select id="mode">
+      <option value="q">문제지</option>
+      <option value="qa">문제 + 정답·해설</option>
+      <option value="a">답안지(정답표)</option>
+    </select></label>
+  <label>배치:
+    <select id="layout"><option value="two">2단</option><option value="one">1단</option></select></label>
+  <label><input type="checkbox" id="who" checked> 이름·학번 칸</label>
+  <button onclick="print()">PDF로 저장 · 인쇄</button>
+  <span style="font-size:12px;color:#666">인쇄 창에서 "PDF로 저장"을 고르면 돼요</span>
+</div>
+<div class="page" id="page">불러오는 중…</div>
+<script>
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const N = "①②③④⑤⑥";
+let exam;
+const ans = (q) => q.type === "mc" ? N[q.answer] + " " + esc(q.choices[q.answer]) : q.type === "ox" ? esc(q.choices[q.answer]) : esc(q.answer);
+function render() {
+  const mode = document.getElementById("mode").value, layout = document.getElementById("layout").value, who = document.getElementById("who").checked;
+  const head = `<header><h1>${esc(exam.title)}${mode === "a" ? " — 정답표" : ""}</h1>
+    <div class="range">범위: ${exam.lectures.map(esc).join(" · ")}</div>
+    <div class="meta"><div>총 ${exam.questions.length}문항</div>${who ? `<div class="who">학번<span></span>이름<span></span></div>` : ""}</div></header>`;
+  let body;
+  if (mode === "a") {
+    body = `<div class="sheet"><table><tr><th style="width:12mm">번호</th><th style="width:40mm">정답</th><th>해설</th></tr>` +
+      exam.questions.map((q, i) => `<tr><td>${i + 1}</td><td>${ans(q)}</td><td>${esc(q.explanation)}</td></tr>`).join("") + "</table></div>";
+  } else {
+    body = `<div class="qs ${layout}">` + exam.questions.map((q, i) => `<div class="q"><span class="n">${i + 1}.</span> ${q.type === "ox" ? "(O/X) " : ""}${esc(q.question)}
+      ${q.type === "mc" ? `<div class="ch">${q.choices.map((c, j) => `<div>${N[j]} ${esc(c)}</div>`).join("")}</div>`
+        : q.type === "ox" ? `<div class="ch">( O · X )</div>` : `<div class="blank"></div>`}
+      ${mode === "qa" ? `<div class="ans"><b>정답</b> ${ans(q)} — ${esc(q.explanation)}</div>` : ""}</div>`).join("") + "</div>";
+  }
+  document.getElementById("page").innerHTML = head + body;
+  document.title = exam.title + (mode === "a" ? " 정답" : "");
+}
+fetch("/api/exams/" + location.pathname.split("/").pop()).then((r) => r.json()).then((e) => { exam = e; render(); });
+["mode", "layout", "who"].forEach((id) => document.getElementById(id).onchange = render);
+</script>
+</body>
+</html>
