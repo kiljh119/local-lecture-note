@@ -47,6 +47,17 @@ def _worker():
 threading.Thread(target=_worker, daemon=True).start()
 
 
+def _recover_interrupted():
+    """컴퓨터가 꺼지거나 프로그램이 강제로 끝나 '처리 중'에 멈춘 강의를 '중단됨'으로 바꿔서 다시 만들 수 있게."""
+    for m in store.list_all():
+        if m.get("status") not in ("완료", "실패"):
+            store.update_meta(m["id"], status="실패",
+                              error="프로그램이 꺼져서 중단됐어요. '다시 만들기'를 누르면 이어서 만들어요.")
+
+
+_recover_interrupted()
+
+
 def _process(lid, media_path=None, url=None, language=None, media_url=None, time_scale=1.0):
     d = store.lecture_dir(lid)
     if url:
