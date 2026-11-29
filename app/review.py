@@ -15,7 +15,10 @@ NEW_PER_DAY = 20
 
 
 def _load(f, default):
-    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else default
+    try:
+        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else default
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+        return default  # 전원 차단 등으로 손상된 파일 → 처음 상태로
 
 
 def _save(f, obj):

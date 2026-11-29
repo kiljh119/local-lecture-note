@@ -1,5 +1,6 @@
 """강의 데이터를 data/lectures/<id>/ 폴더에 JSON으로 저장해요."""
 import json
+import os
 import shutil
 import threading
 import time
@@ -24,24 +25,39 @@ def lecture_dir(lid: str) -> Path:
     return p
 
 
-def read(lid, name, default=None):
-    f = lecture_dir(lid) / f"{name}.json"
+def _load(f: Path):
+    """JSON 읽기. 전원이 갑자기 꺼져 0(NUL)으로 채워진 파일은 손상으로 보고 None."""
     for i in range(20):
         if not f.exists():
-            return default
+            return None
         try:
-            return json.loads(f.read_text(encoding="utf-8"))
-        except (PermissionError, json.JSONDecodeError):
+            b = f.read_bytes()
+        except PermissionError:
             # 윈도우: 다른 스레드가 막 바꿔 쓰는 중이면 잠깐 기다렸다 다시
             time.sleep(0.05 * (i + 1))
-    return default
+            continue
+        if not b.strip(b"\x00 \r\n\t"):
+            return None  # 손상(빈 파일·NUL)
+        try:
+            return json.loads(b.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            time.sleep(0.05 * (i + 1))
+    return None
+
+
+def read(lid, name, default=None):
+    v = _load(lecture_dir(lid) / f"{name}.json")
+    return default if v is None else v
 
 
 def write(lid, name, obj):
     d = lecture_dir(lid)
     d.mkdir(parents=True, exist_ok=True)
     tmp = d / f".{name}.{uuid.uuid4().hex[:8]}.tmp"
-    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(obj, ensure_ascii=False, indent=1))
+        fh.flush()
+        os.fsync(fh.fileno())  # 디스크에 확실히 쓴 뒤 바꿔치기 (전원이 끊겨도 0으로 채워지지 않게)
     for i in range(30):
         try:
             tmp.replace(d / f"{name}.json")
@@ -90,8 +106,20 @@ def create(title, course="", source="", lecture_no=None):
 def list_all():
     out = []
     for d in LECTURES.iterdir():
-        if d.is_dir() and (d / "meta.json").exists():
-            out.append(json.loads((d / "meta.json").read_text(encoding="utf-8")))
+        if not (d.is_dir() and (d / "meta.json").exists()):
+            continue
+        m = _load(d / "meta.json")
+        if m is None:  # 손상된 강의 정보 → 남은 파일로 최소한 복구해서 목록에서 사라지지 않게
+            has_tr = bool(_load(d / "transcript.json"))
+            m = {"id": d.name, "title": f"복구된 강의 ({d.name[:8]})", "course": "", "lecture_no": None, "source": "",
+                 "created": (d / "meta.json").stat().st_mtime, "status": "실패", "progress": 0, "language": None, "duration": None,
+                 "error": "컴퓨터가 갑자기 꺼져 강의 정보가 손상돼서 복구했어요. " +
+                          ("'다시 만들기'로 학습자료를 다시 만들 수 있어요 (받아쓰기는 남아 있어요)." if has_tr else "받아쓰기가 없어서 강의를 다시 추가해야 해요.")}
+            try:
+                write(d.name, "meta", m)
+            except OSError:
+                pass
+        out.append(m)
     out.sort(key=lambda m: (m.get("course") or "", m.get("lecture_no") or 0, m.get("created", 0)))
     return out
 

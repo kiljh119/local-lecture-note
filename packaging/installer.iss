@@ -1,6 +1,6 @@
 ﻿; 로컬 강의노트 설치 프로그램 (Inno Setup 6) — 빌드: packaging\build.bat
 #define AppName "로컬 강의노트"
-#define AppVersion "0.7.0"
+#define AppVersion "0.7.1"
 #define AppExe "LocalLectureNote.exe"
 #ifndef DistDir
   #define DistDir GetEnv("USERPROFILE") + "\.lecturenote\build\dist\LocalLectureNote"
@@ -78,4 +78,5 @@ begin
               mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
       DelTree(ExpandConstant('{localappdata}\LocalLectureNote'), True, True, True);
 end;
+
 
