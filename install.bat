@@ -34,7 +34,7 @@ echo [2/4] 필요한 패키지 설치 중... (몇 분 걸려요)
 rem --- 3. NVIDIA GPU가 있으면 받아쓰기용 CUDA 라이브러리 ---
 where nvidia-smi >nul 2>nul
 if %errorlevel%==0 (
-  echo [3/4] NVIDIA GPU를 찾았어요. GPU 받아쓰기 라이브러리 설치 중... (약 1GB)
+  echo [3/4] NVIDIA GPU를 찾았어요. GPU 받아쓰기 라이브러리 설치 중... 약 1GB
   "%VENV%\Scripts\pip" install -q nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10"
 ) else (
   echo [3/4] NVIDIA GPU가 없어요. CPU로 받아써요. 설정에서 Whisper 모델을 small로 바꾸면 빨라요.
