@@ -349,6 +349,8 @@ class MainWindow(QMainWindow):
         d = AddDialog(self, "file", path, self.courses())
         if d.exec():
             m = be.add_file(path, **d.values())
+            if m.get("duplicate"):
+                QMessageBox.information(self, "이미 있는 강의예요", f"이 파일은 이미 '{m.get('title')}'(으)로 추가돼 있어서 그 강의를 열어요.")
             self.refresh_list(force=True)
             self.open_lecture(m["id"])
 

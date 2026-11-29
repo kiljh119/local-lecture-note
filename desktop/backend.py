@@ -107,17 +107,27 @@ def lecture(lid):
 
 
 def add_file(path, title="", course="", lecture_no=None, language=""):
-    """파일 업로드와 같은 처리 (파일을 강의 폴더로 복사)."""
+    """파일 업로드와 같은 처리. 큰 영상 복사는 백그라운드에서 해서 화면이 멈추지 않아요.
+    같은 파일(이름·크기)을 이미 넣었으면 새로 만들지 않고 그 강의를 돌려줘요 (duplicate=True)."""
     import shutil
     from pathlib import Path
 
     from app import main, store
 
     p = Path(path)
+    key = f"file:{p.name}:{p.stat().st_size}"
+    dup = next((m for m in store.list_all() if m.get("key") == key), None)
+    if dup:
+        return dup | {"duplicate": True}
     lid = store.create(title or p.stem, course, f"파일: {p.name}", lecture_no)
+    store.update_meta(lid, key=key, status="파일 복사 중")
     dest = store.lecture_dir(lid) / ("media" + p.suffix.lower())
-    shutil.copyfile(p, dest)
-    main.jobs.put((main._process, (lid, dest, None, language or None)))
+
+    def copy_then_process(lid):
+        shutil.copyfile(p, dest)
+        main._process(lid, dest, None, language or None)
+
+    main.jobs.put((copy_then_process, (lid,)))
     return store.meta(lid)
 
 

@@ -4,7 +4,9 @@ import re
 
 from . import config, llm, store
 
-SYS = "당신은 대학 강의를 정리해주는 한국어 학습 조교입니다. 강의 내용에 근거해서만 답하고, 없는 내용을 지어내지 마세요. 이모지는 쓰지 마세요."
+SYS = ("당신은 대학 강의를 정리해주는 한국어 학습 조교입니다. 강의 내용에 근거해서만 답하고, 없는 내용을 지어내지 마세요. 이모지는 쓰지 마세요. "
+       "수학·과학 강의의 식·기호·행렬은 말로 풀지 말고 LaTeX로 쓰세요: 글 속 짧은 식은 $...$ (예: $A^{-1}$, $E_{21}A=U$), "
+       "따로 보여줄 큰 식·행렬은 $$...$$ (예: $$\\begin{bmatrix}1&0\\\\-3&1\\end{bmatrix}$$). JSON 문자열 안에서는 역슬래시를 두 번(\\\\) 쓰세요.")
 
 
 def fmt_time(sec: float) -> str:
@@ -52,17 +54,16 @@ def _materials_excerpt(lid, limit=3000):
 
 def _transcript_for_llm(lid):
     """번역본이 있으면 한국어 번역을 우선 사용."""
-    return store.read(lid, "transcript_ko") or store.read(lid, "transcript", [])
+    return store.transcript(lid)
 
 
 # ---------- 1. 섹션 + 섹션 요약 ----------
 def make_sections(lid, progress=None):
     segs = _transcript_for_llm(lid)
     chunks = chunk_transcript(segs)
-    sections = []
-    for i, ch in enumerate(chunks):
-        if progress:
-            progress(f"섹션 나누는 중 ({i + 1}/{len(chunks)})")
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    def one(i, ch):
         try:
             res = llm.ask_json(
                 SYS,
@@ -80,11 +81,14 @@ def make_sections(lid, progress=None):
                     "summary": body[:300] + ("…" if len(body) > 300 else ""), "points": []}]
         if isinstance(res, dict):
             res = res.get("sections", [res])
-        for s in res:
+        got = []
+        for s in res if isinstance(res, list) else []:
+            if not isinstance(s, dict):
+                continue
             st = parse_time(s.get("start", ch[0]["start"]))
             if not (ch[0]["start"] - 1 <= st <= ch[-1]["end"] + 1):
                 st = ch[0]["start"]
-            sections.append(
+            got.append(
                 {
                     "start": st,
                     "title": str(s.get("title", "섹션")).strip(),
@@ -92,6 +96,19 @@ def make_sections(lid, progress=None):
                     "points": [str(p) for p in s.get("points", [])][:6],
                 }
             )
+        return got
+
+    # 구간 2개씩 동시에 (내장 엔진은 동시에 2개를 처리해요)
+    sections, done = [], 0
+    if progress:
+        progress(f"섹션 나누는 중 (0/{len(chunks)})")
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        futs = [ex.submit(one, i, ch) for i, ch in enumerate(chunks)]
+        for f in as_completed(futs):
+            sections += f.result()
+            done += 1
+            if progress:
+                progress(f"섹션 나누는 중 ({done}/{len(chunks)})")
     sections.sort(key=lambda s: s["start"])
     store.write(lid, "sections", sections)
     return sections
@@ -122,15 +139,16 @@ def make_summary(lid):
 # ---------- 3. 핵심 개념 ----------
 def make_concepts(lid):
     sections = store.read(lid, "sections") or make_sections(lid)
-    res = llm.ask_json(
-        SYS,
-        "아래 강의 섹션 요약에서 핵심 개념/용어를 8~15개 뽑아 정의하세요. 정의는 강의 내용 기준으로 1~3문장.\n"
-        "중요도(1~3, 3이 가장 중요)와 처음 등장한 시간도 적으세요.\n"
-        '형식: [{"term":"...","definition":"...","importance":3,"time":"mm:ss"}]\n\n' + _sections_text(sections),
-        max_tokens=2500,
-    )
-    if isinstance(res, dict):
-        res = res.get("concepts", [])
+    prompt = ("아래 강의 섹션 요약에서 핵심 개념/용어를 8~15개 뽑아 정의하세요. 정의는 강의 내용 기준으로 1~3문장.\n"
+              "중요도(1~3, 3이 가장 중요)와 처음 등장한 시간도 적으세요. 반드시 [ ]로 감싼 배열로.\n"
+              '형식: [{"term":"...","definition":"...","importance":3,"time":"mm:ss"}]\n\n' + _sections_text(sections))
+    res = []
+    for _ in range(2):  # 비어 있으면 한 번 더 (빈 결과는 저장하지 않아요)
+        res = [c for c in llm.as_list(llm.ask_json(SYS, prompt, max_tokens=3000), "concepts", "terms") if c.get("term")]
+        if res:
+            break
+    if not res:
+        raise llm.LLMError("핵심 개념을 뽑지 못했어요")
     concepts = [
         {
             "term": str(c.get("term", "")).strip(),
@@ -222,7 +240,9 @@ def make_quiz(lid, n=None, new_set=False, difficulty="보통"):
     items = llm.ask_json(
         SYS, _quiz_prompt(_sections_text(sections), n, avoid, difficulty=difficulty), temperature=0.7, max_tokens=4000
     )
-    qs = _clean_quiz(items, lid)
+    qs = _clean_quiz(llm.as_list(items, "questions", "quiz"), lid)
+    if not qs:
+        raise llm.LLMError("퀴즈를 만들지 못했어요")
     name = f"세트 {len(sets) + 1 if new_set or not sets else 1} · {difficulty}"
     if new_set or not sets:
         sets.append({"name": name, "difficulty": difficulty, "questions": qs})
@@ -236,22 +256,22 @@ def make_quiz(lid, n=None, new_set=False, difficulty="보통"):
 def make_flashcards(lid):
     concepts = store.read(lid, "concepts") or make_concepts(lid)
     sections = store.read(lid, "sections", [])
-    res = llm.ask_json(
-        SYS,
-        "아래 개념과 섹션 요약으로 암기용 플래시카드 15~25장을 만드세요. 앞면은 짧은 질문, 뒷면은 간결한 답.\n"
-        '형식: [{"front":"...","back":"...","time":"mm:ss"}]\n\n[개념]\n'
-        + "\n".join(f"- {c['term']}: {c['definition']}" for c in concepts)
-        + "\n\n[섹션]\n"
-        + _sections_text(sections),
-        max_tokens=3000,
-    )
-    if isinstance(res, dict):
-        res = res.get("cards", [])
-    cards = [
-        {"front": str(c["front"]).strip(), "back": str(c["back"]).strip(), "time": parse_time(c.get("time", 0))}
-        for c in res
-        if c.get("front") and c.get("back")
-    ]
+    prompt = ("아래 개념과 섹션 요약으로 암기용 플래시카드 15~25장을 만드세요. 앞면은 짧은 질문, 뒷면은 간결한 답. 반드시 [ ]로 감싼 배열로.\n"
+              '형식: [{"front":"...","back":"...","time":"mm:ss"}]\n\n[개념]\n'
+              + "\n".join(f"- {c['term']}: {c['definition']}" for c in concepts)
+              + "\n\n[섹션]\n"
+              + _sections_text(sections))
+    cards = []
+    for _ in range(2):  # 비어 있으면 한 번 더 (빈 결과는 저장하지 않아요)
+        cards = [
+            {"front": str(c["front"]).strip(), "back": str(c["back"]).strip(), "time": parse_time(c.get("time", 0))}
+            for c in llm.as_list(llm.ask_json(SYS, prompt, max_tokens=3500), "cards", "flashcards")
+            if c.get("front") and c.get("back")
+        ]
+        if cards:
+            break
+    if not cards:
+        raise llm.LLMError("플래시카드를 만들지 못했어요")
     store.write(lid, "flashcards", cards)
     return cards
 
@@ -323,66 +343,177 @@ def _translations(res, n):
     return out
 
 
-def translate_transcript(lid, progress=None, batch=30):
-    segs = store.read(lid, "transcript", [])
+_LINE = re.compile(r"^\s*\[?(\d{1,3})\]?\s*[\t:.)\-–|]\s*(.+?)\s*$")
+
+
+def _words(s, k=2):
+    return [w for w in re.findall(r"[a-z0-9']+", (s or "").lower())][:k]
+
+
+def _parse_lines(text, n, part=None):
+    """'번호<탭>원문 첫 두 단어<탭>번역' 줄들 → {번호: 번역}.
+    모델이 짧은 줄을 건너뛰어 번호가 밀려도, 따라 적은 첫 단어로 원래 줄을 찾아 제자리에 넣어요."""
+    out = {}
+    for line in (text or "").splitlines():
+        m = _LINE.match(line)
+        if not m or not m.group(2).strip():
+            continue
+        j = int(m.group(1))
+        fields = [f.strip() for f in m.group(2).split("\t") if f.strip()]
+        kos = [f for f in fields if re.search("[가-힣]", f)]
+        ko = max(kos, key=len) if kos else fields[-1]  # 탭으로 쪼개져 오면 가장 긴 한국어 조각
+        echo = next((f for f in fields if not re.search("[가-힣]", f)), "")  # 영어 원문을 따라 적었으면 줄 확인에 써요
+        if part is not None and echo:
+            ew = _words(echo)
+            if ew and (j >= n or _words(part[j]["text"], len(ew)) != ew):
+                # 번호가 어긋남 → 첫 단어가 같은 줄을 가까운 곳에서 찾아요
+                cands = [k for k in range(n) if _words(part[k]["text"], len(ew)) == ew]
+                if not cands:
+                    continue  # 어느 줄인지 모르면 버리고 (빠진 줄 채우기에서 다시 번역)
+                j = min(cands, key=lambda k: abs(k - min(j, n - 1)))
+        if j < n and re.search("[가-힣]", ko):
+            out.setdefault(j, ko.strip('"'))
+    if len(out) < n * 0.5 and ("[" in text or "{" in text):
+        try:
+            out.update({k: v for k, v in _translations(llm._extract_json(text), n).items() if k not in out})
+        except llm.LLMError:
+            pass
+    return out
+
+
+def _translate_batch(title, part, before=()):
+    """part: 번역할 줄들, before: 바로 앞 줄들(문맥 참고용, 번역 안 함). {줄 번호: 번역}."""
+    numbered = "\n".join(f"{j}\t{s['text']}" for j, s in enumerate(part))
+    system = (f"당신은 대학 강의 전문 번역가입니다. 강의 제목: '{title}'. 그 분야의 표준 한국어 전공 용어를 쓰고 "
+              "(예: 선형대수의 elimination → 소거법), 처음 나오는 전공 용어는 괄호에 원어를 남기세요.")
+    ctx = ("[앞 내용 — 참고만, 번역하지 마세요]\n" + " ".join(s["text"] for s in before) + "\n\n") if before else ""
+    rules = ("번호 하나가 문장 하나예요. 번호마다 그 문장만 번역하고, 앞뒤 문장을 합치거나 당겨오지 마세요. "
+             "짧은 문장(예: Okay., Why?)도 꼭 번역하세요.\n"
+             "출력: 한 줄에 하나씩 '번호<탭>번역'. 번호는 그대로, 빠짐없이, 다른 말·따옴표·JSON 없이.\n\n")
+    ko = {}
+    for _ in range(2):  # 빠진 줄이 많으면 빠진 줄만 한 번 더
+        todo = [j for j in range(len(part)) if j not in ko]
+        lines = numbered if not ko else "\n".join(f"{j}\t{part[j]['text']}" for j in todo)
+        try:
+            text = llm.ask(system, ctx + "각 줄(번호<탭>문장)을 자연스러운 한국어로 번역하세요.\n" + rules + lines,
+                           temperature=0.2, max_tokens=120 + 100 * len(todo))
+            got = _parse_lines(text, len(part), part)
+            ko.update({k: v for k, v in got.items() if re.search("[가-힣]", v)})
+        except llm.LLMError:
+            pass
+        if len(ko) >= len(part) * 0.9:
+            break
+    return ko
+
+
+def _is_ko(t):
+    return bool(t) and bool(re.search("[가-힣]", t))
+
+
+def translate_transcript(lid, progress=None, batch=20, workers=2):
+    """받아쓰기를 한국어로. 묶음 2개씩 동시에 (내장 엔진은 동시에 2개를 처리해요), 짧은 줄 형식으로 받아 빨라요.
+    끝나고 빠진 줄은 작은 묶음으로 한 번 더 채워요."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    raw = store.read(lid, "transcript", [])
     title = store.meta(lid).get("title", "")
-    out, translated = [], 0
-    for i in range(0, len(segs), batch):
-        if progress:
-            progress(f"번역 중 ({i // batch + 1}/{(len(segs) + batch - 1) // batch})")
-        part = segs[i : i + batch]
-        numbered = "\n".join(f"{j}\t{s['text']}" for j, s in enumerate(part))
-        ko = {}
-        for _ in range(2):  # 형식이 틀리거나 빠진 줄이 많으면 한 번 더
-            try:
-                res = llm.ask_json(
-                    f"당신은 대학 강의 전문 번역가입니다. 강의 제목: '{title}'. 그 분야의 표준 한국어 전공 용어를 쓰고 "
-                    "(예: 선형대수의 elimination → 소거법), 처음 나오는 전공 용어는 괄호에 원어를 남기세요.",
-                    "다음 각 줄(번호\\t문장)을 자연스러운 한국어로 번역하세요. 모든 번호를 빠짐없이.\n"
-                    '형식: [{"i":0,"ko":"번역"}, {"i":1,"ko":"번역"}]\n\n' + numbered,
-                    max_tokens=4000,
-                )
-                got = _translations(res, len(part))
-            except llm.LLMError:
-                got = {}
-            ko.update(got)
-            if len(ko) >= len(part) * 0.8:
-                break
-        for j, s in enumerate(part):
-            t = ko.get(j)
-            if t and re.search("[가-힣]", t):
-                translated += 1
-            out.append({**s, "text": t or s["text"], "orig": s["text"]})
-    if segs and translated < len(segs) * 0.5:
+    # 받아쓰기는 한 문장이 여러 줄로 끊겨 있어서, 줄마다 번역하면 AI가 문장 단위로 번역하다 한 줄씩 밀려요.
+    # → 끊긴 줄을 문장으로 다시 묶어 문장마다 번역하고, 문장이 시작하는 줄에 번역을 달아요.
+    sent, cur = [], []
+    for i, s in enumerate(raw):
+        cur.append(i)
+        t = s["text"].rstrip()
+        gap = i + 1 < len(raw) and raw[i + 1]["start"] - s.get("end", s["start"]) > 2.5
+        if re.search(r"[.?!][\"')\]]?$", t) or gap or len(cur) >= 4 or i == len(raw) - 1:
+            sent.append(cur)
+            cur = []
+    segs = [{"text": " ".join(raw[i]["text"].strip() for i in g), "start": raw[g[0]]["start"]} for g in sent]
+    starts = list(range(0, len(segs), batch))
+    ko_all = {}
+    if progress and starts:
+        progress(f"번역 중 (0/{len(starts)})")
+
+    def run(jobs, label):
+        done = 0
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+            futs = {ex.submit(_translate_batch, title, [segs[i] for i in idx], segs[max(0, idx[0] - 2): idx[0]]): idx
+                    for idx in jobs}
+            for f in as_completed(futs):
+                idx = futs[f]
+                for j, t in f.result().items():
+                    ko_all[idx[j]] = t
+                done += 1
+                if progress:
+                    progress(f"{label} ({done}/{len(jobs)})")
+
+    run([list(range(s, min(s + batch, len(segs)))) for s in starts], "번역 중")
+    # 빠진 줄 채우기: 연속된 빈 줄끼리 8줄씩
+    missing = [i for i in range(len(segs)) if not _is_ko(ko_all.get(i)) and re.search("[A-Za-z]", segs[i]["text"])]
+    if missing:
+        groups, cur = [], []
+        for i in missing:
+            if cur and (i != cur[-1] + 1 or len(cur) >= 8):
+                groups.append(cur)
+                cur = []
+            cur.append(i)
+        groups.append(cur)
+        run(groups, "빠진 줄 번역 중")
+    out, translated = [None] * len(raw), 0
+    for k, g in enumerate(sent):
+        t = ko_all.get(k)
+        first = raw[g[0]]
+        if _is_ko(t):
+            translated += 1
+            out[g[0]] = {**first, "text": t, "orig": first["text"]}
+        else:  # 번역 못 한 문장은 표시해서 화면에서 원문을 두 번 보여주지 않게
+            out[g[0]] = {**first, "text": first["text"], "orig": first["text"], "untranslated": True}
+        for i in g[1:]:  # 같은 문장의 뒷부분 줄: 번역은 문장 첫 줄에 있어요
+            out[i] = {**raw[i], "text": "", "orig": raw[i]["text"], "cont": True}
+    if sent and translated < len(sent) * 0.5:
         # 대부분 번역되지 않았는데 '완료'로 보이지 않게
-        raise llm.LLMError(f"번역이 거의 되지 않았어요 ({translated}/{len(segs)}줄). AI 모델 연결을 확인하고 '한국어로 번역'을 다시 눌러 주세요.")
+        raise llm.LLMError(f"번역이 거의 되지 않았어요 ({translated}/{len(sent)}문장). AI 모델 연결을 확인하고 '한국어로 번역'을 다시 눌러 주세요.")
     store.write(lid, "transcript_ko", out)
     return out
 
 
 # ---------- 전체 파이프라인 ----------
 def generate_all(lid, progress):
+    """섹션 → 요약·개념·퀴즈·카드·마인드맵(2개씩 동시에) → 받아쓰기 번역(마지막).
+    학습자료는 영어 원문으로도 한국어로 잘 만들어져서, 오래 걸리는 번역을 맨 뒤로 보내 공부할 자료를 먼저 볼 수 있어요."""
+    from concurrent.futures import ThreadPoolExecutor
+
     m = store.meta(lid)
     ko = store.read(lid, "transcript_ko")
-    bad_ko = ko and sum(1 for s in ko if re.search("[가-힣]", s.get("text", ""))) < len(ko) * 0.5  # 예전 버그로 영어 그대로 저장된 번역
-    if m.get("language") and m["language"] != "ko" and (not ko or bad_ko):
-        try:
-            translate_transcript(lid, progress)
-        except llm.LLMError as e:  # 번역이 안 돼도 학습자료(한국어)는 원문으로 계속 만들어요
-            print(f"[study] 번역 실패, 원문으로 계속: {e}")
-            if bad_ko:
-                (store.lecture_dir(lid) / "transcript_ko.json").unlink(missing_ok=True)
+    heads = [s for s in (ko or []) if not s.get("cont")]
+    bad_ko = bool(heads) and sum(1 for s in heads if re.search("[가-힣]", s.get("text", ""))) < len(heads) * 0.5  # 예전 버그로 영어 그대로 저장된 번역
+    if bad_ko:
+        (store.lecture_dir(lid) / "transcript_ko.json").unlink(missing_ok=True)
     make_sections(lid, progress)
     steps = [
-        ("요약 노트 작성 중", make_summary),
-        ("핵심 개념 정리 중", make_concepts),
-        ("퀴즈 만드는 중", make_quiz),
-        ("플래시카드 만드는 중", make_flashcards),
-        ("마인드맵 만드는 중", make_mindmap),
+        ("요약 노트", make_summary),
+        ("핵심 개념", make_concepts),
+        ("퀴즈", make_quiz),
+        ("플래시카드", make_flashcards),
+        ("마인드맵", make_mindmap),
     ]
-    for label, fn in steps:
-        progress(label)
+    done = []
+
+    def run(label, fn):
         try:
             fn(lid)
         except llm.LLMError as e:
             print(f"[study] {label} 실패: {e}")
+        done.append(label)
+        progress(f"학습자료 만드는 중 ({len(done)}/{len(steps)})")
+
+    progress(f"학습자료 만드는 중 (0/{len(steps)})")
+    # 1단계: 요약·개념 / 2단계: 퀴즈·카드·마인드맵 (카드는 개념으로 만들어서 개념 다음에)
+    for phase in (steps[:2], steps[2:]):
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            for label, fn in phase:
+                ex.submit(run, label, fn)
+    if m.get("language") and m["language"] != "ko" and (not ko or bad_ko):
+        try:
+            translate_transcript(lid, progress)
+        except llm.LLMError as e:  # 번역이 안 돼도 학습자료는 이미 다 만들어져 있어요
+            print(f"[study] 번역 실패: {e}")

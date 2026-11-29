@@ -10,8 +10,39 @@ from . import theme
 from .theme import T
 
 
+def math_html(text, px=15, color=None):
+    """$수식$이 들어 있으면 수식 그림을 넣은 HTML, 아니면 None."""
+    from app import mathrender
+
+    return mathrender.to_html(text, px, color or T["text"])
+
+
+def math_markdown(text, px=15):
+    """마크다운 속 $수식$ → 수식 그림 (![](파일)). 큰 수식($$)은 따로 한 줄."""
+    from app import mathrender
+
+    if not mathrender.has_math(text):
+        return text
+    out = []
+    for part in mathrender.split(text):
+        if part[0] == "text":
+            out.append(part[1])
+            continue
+        r = mathrender.png_path(part[1], px, T["text"], scale=1.0)
+        if not r:
+            out.append("`" + part[1] + "`")
+            continue
+        img = f"![]({r[0].as_uri()})"
+        out.append(f"\n\n{img}\n\n" if part[2] else img)
+    return "".join(out)
+
+
 def label(text="", obj=None, wrap=False, select=False):
     w = QLabel(text)
+    html = math_html(text) if text and "$" in text else None
+    if html:  # 수식은 그림으로
+        w.setTextFormat(Qt.RichText)
+        w.setText(html)
     if obj:
         w.setObjectName(obj)
         if obj.startswith("Tag"):  # 꼬리표는 글자만큼만
@@ -162,7 +193,7 @@ class Markdown(QTextBrowser):
         self.render()
 
     def render(self):
-        self.setMarkdown(no_emoji(self._text))
+        self.setMarkdown(math_markdown(no_emoji(self._text)))
         self._polish()
 
     # 마크다운으로 불러온 문서엔 스타일시트가 안 먹어서, 줄 간격·제목 여백·목록을 문서에 직접 입혀요
@@ -277,7 +308,9 @@ class FlipCard(QFrame):
 
     def set(self, text, back=False):
         self.back = back
-        self.text.setText(text)
+        html = math_html(text, 18 if back else 22) if text and "$" in text else None
+        self.text.setTextFormat(Qt.RichText if html else Qt.AutoText)
+        self.text.setText(html or text)
         self._style()
         self.scroll.verticalScrollBar().setValue(0)
 

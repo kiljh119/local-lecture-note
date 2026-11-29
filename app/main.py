@@ -35,11 +35,16 @@ def _worker():
         kind, args = jobs.get()
         try:
             kind(*args)
+        except store.LectureDeleted:
+            print("[job] 처리 중에 강의가 삭제돼서 멈췄어요:", args[:1])
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             lid = args[0] if args and isinstance(args[0], str) else None
             if lid and lid in {m["id"] for m in store.list_all()}:
-                store.update_meta(lid, status="실패", error=str(e)[:500])
+                try:
+                    store.update_meta(lid, status="실패", error=str(e)[:500])
+                except store.LectureDeleted:
+                    pass
             elif lid in course_jobs:
                 course_jobs[lid].update(status="실패", error=str(e)[:500])
 
@@ -572,7 +577,7 @@ def deeper(lid: str, body: TermIn):
 
 @app.get("/api/lectures/{lid}/transcript.txt", response_class=PlainTextResponse)
 def transcript_txt(lid: str, ko: bool = False):
-    segs = (store.read(lid, "transcript_ko") if ko else None) or store.read(lid, "transcript", [])
+    segs = store.transcript(lid, prefer_ko=bool(ko))
     return "\n".join(f"{study.fmt_time(s['start'])} {s['text']}" for s in segs)
 
 
@@ -599,7 +604,7 @@ def search_all(q: str, lecture_ids: str = ""):
     for m in store.list_all():
         if only and m["id"] not in only:
             continue
-        segs = store.read(m["id"], "transcript_ko") or store.read(m["id"], "transcript", []) or []
+        segs = store.transcript(m["id"])
         for i, s in enumerate(segs):
             # 문장 경계에 걸친 단어도 찾도록 앞뒤 문장과 이어서 검사
             window = s["text"] + (segs[i + 1]["text"] if i + 1 < len(segs) else "")

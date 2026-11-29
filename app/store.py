@@ -74,12 +74,26 @@ def meta(lid):
     return read(lid, "meta", {})
 
 
+class LectureDeleted(Exception):
+    """처리 중에 강의가 삭제됨 → 그 작업은 조용히 멈춰요."""
+
+
 def update_meta(lid, **kw):
     with _lock:
         m = meta(lid)
+        if not m.get("id"):  # 삭제된 강의: 정보 파일을 다시 만들지 않아요 (id 없는 파일이 목록을 망가뜨려서)
+            raise LectureDeleted(lid)
         m.update(kw)
         write(lid, "meta", m)
         return m
+
+
+def transcript(lid, prefer_ko=True):
+    """읽을 받아쓰기: 번역이 있으면 번역(문장 뒷부분 빈 줄은 빼고), 없으면 원문."""
+    ko = read(lid, "transcript_ko") if prefer_ko else None
+    if ko:
+        ko = [x for x in ko if (x.get("text") or "").strip()]
+    return ko or read(lid, "transcript", []) or []
 
 
 def set_stage(lid, status):
@@ -127,6 +141,10 @@ def list_all():
                 write(d.name, "meta", m)
             except OSError:
                 pass
+        if not m.get("id"):  # 예전 버그로 id 없이 생긴 정보 파일
+            m["id"] = d.name
+            m.setdefault("title", f"이름 없는 강의 ({d.name[:8]})")
+            m.setdefault("status", "실패")
         out.append(m)
     out.sort(key=lambda m: (m.get("course") or "", m.get("lecture_no") or 0, m.get("created", 0)))
     return out
@@ -147,10 +165,22 @@ def delete(lid):
         if not d.exists():
             return
         time.sleep(0.4)
+    try:  # 잠긴 파일만 남았으면 삭제 표시를 다시 남겨 다음 실행 때 지워요 (표시도 같이 지워졌으니까)
+        (d / ".deleted").touch()
+    except OSError:
+        pass
+
+
+_LEFTOVER = {"media", "video", "audio", "media.tmp", ".deleted"}
 
 
 def purge_deleted():
-    """지우다 남은 강의 폴더 정리 (삭제 표시가 있는 폴더만)."""
+    """지우다 남은 강의 폴더 정리: 삭제 표시가 있거나, 강의 정보 없이 영상·소리 파일만 남은 폴더.
+    (받아쓰기·학습자료가 하나라도 있는 폴더는 건드리지 않아요)"""
     for d in LECTURES.iterdir():
-        if d.is_dir() and (d / ".deleted").exists():
+        if not d.is_dir():
+            continue
+        files = list(d.iterdir())
+        only_media = not (d / "meta.json").exists() and files and all(f.is_file() and f.stem in _LEFTOVER for f in files)
+        if (d / ".deleted").exists() or only_media:
             shutil.rmtree(d, ignore_errors=True)

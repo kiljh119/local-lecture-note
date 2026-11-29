@@ -22,7 +22,7 @@ def _build_docs(lecture_ids, window=6, step=3):
     docs = []
     for lid in lecture_ids:
         m = store.meta(lid)
-        segs = store.read(lid, "transcript_ko") or store.read(lid, "transcript", [])
+        segs = store.transcript(lid)
         for i in range(0, max(1, len(segs) - window + step), step):
             w = segs[i : i + window]
             if not w:

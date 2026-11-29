@@ -443,18 +443,33 @@ class LectureView(QWidget):
         lst.setUniformItemSizes(False)
         lst.setMouseTracking(True)
         lst.setItemDelegate(TranscriptDelegate(lst))
-        for i, x in enumerate(tr):
-            k = ko[i]["text"] if ko and i < len(ko) else None
-            main = k if mode == "ko" and k else x["text"]
-            sub = k if mode == "both" and k else ""
+        # 줄 → 화면 행. 번역은 문장 단위라(문장 첫 줄에 번역, 뒷줄은 cont), 같이·번역 보기에선 한 문장을 한 행으로 묶어요
+        rows = []  # (시작 시간, 본문, 아래 작은 글)
+        use_ko = ko and len(ko) == len(tr) and mode in ("both", "ko")
+        i = 0
+        while i < len(tr):
+            j = i + 1
+            if use_ko:
+                while j < len(tr) and ko[j].get("cont"):
+                    j += 1
+            orig = " ".join(x["text"].strip() for x in tr[i:j])
+            k = ko[i]["text"] if use_ko and not ko[i].get("untranslated") and ko[i].get("text") and ko[i]["text"] != tr[i]["text"] else None
+            if mode == "ko":
+                rows.append((tr[i]["start"], k or orig, ""))
+            elif mode == "both":
+                rows.append((tr[i]["start"], orig, k or ""))
+            else:
+                rows.append((tr[i]["start"], tr[i]["text"], ""))
+            i = j
+        for st0, main, sub in rows:
             it = QListWidgetItem(main)
-            it.setData(Qt.UserRole, x["start"])
-            it.setData(Qt.UserRole + 1, be.fmt(x["start"]))
+            it.setData(Qt.UserRole, st0)
+            it.setData(Qt.UserRole + 1, be.fmt(st0))
             it.setData(Qt.UserRole + 2, sub)
             it.setToolTip("누르면 이 부분부터 재생해요")
             lst.addItem(it)
         lst.itemClicked.connect(lambda it: self.player.seek(it.data(Qt.UserRole)))
-        starts = [x["start"] for x in tr]
+        starts = [r[0] for r in rows]
 
         def follow(ms):
             t = ms / 1000

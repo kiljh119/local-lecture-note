@@ -11,3 +11,4 @@ rank-bm25>=0.2.2
 requests>=2.32
 charset-normalizer>=3.3
 PySide6>=6.7
+ziamath>=0.13  # 수식(LaTeX) 그리기

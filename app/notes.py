@@ -297,7 +297,7 @@ def redraw(lid):
 def make_handnotes(lid, material_file, progress=None):
     d = store.lecture_dir(lid)
     src = _source_pdf(d, material_file)
-    segs = store.read(lid, "transcript_ko") or store.read(lid, "transcript", [])
+    segs = store.transcript(lid)
     doc = fitz.open(src)
     pages = [p.get_text() for p in doc]
     spans = align(pages, segs)

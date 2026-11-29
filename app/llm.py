@@ -49,8 +49,57 @@ def ask(system, user, **kw):
     return chat([{"role": "system", "content": system}, {"role": "user", "content": user}], **kw)
 
 
+def _objects(text):
+    """'{...}, {...}, {...}' 처럼 대괄호 없이 객체만 늘어놓은 답 → 객체 목록 (2개 이상일 때만)."""
+    dec, i, items = json.JSONDecoder(), text.find("{"), []
+    if i == -1:
+        return None
+    while i < len(text):
+        while i < len(text) and text[i] in " \r\n\t,":
+            i += 1
+        if i >= len(text) or text[i] != "{":
+            break
+        try:
+            obj, i = dec.raw_decode(text, i)
+        except json.JSONDecodeError:
+            break
+        items.append(obj)
+    return items if len(items) >= 2 else None
+
+
+def as_list(res, *keys):
+    """모델 답을 항목 목록으로: [..] 그대로 / {"concepts":[..]} / {"아무키":[..]} / 항목 하나짜리 {..}."""
+    if isinstance(res, list):
+        return [x for x in res if isinstance(x, dict)]
+    if isinstance(res, dict):
+        for k in keys:
+            if isinstance(res.get(k), list):
+                return as_list(res[k])
+        lists = [v for v in res.values() if isinstance(v, list) and v and isinstance(v[0], dict)]
+        if lists:
+            return as_list(max(lists, key=len))
+        return [res]
+    return []
+
+
+_LATEX_CMD = re.compile(r"(?<!\\)\\(?=[a-zA-Z]{2,})(?!n[A-Z])")
+
+
+def _fix_latex(text):
+    """JSON 안의 LaTeX 명령(\\frac, \\begin, \\times…)은 역슬래시가 하나면 \\f·\\b·\\t 같은 제어 문자로 읽혀요 → 두 개로.
+    (\\n 다음 영어 대문자는 진짜 줄바꿈으로 두어요)"""
+    text = _LATEX_CMD.sub(r"\\\\", text)
+    # JSON에서 허용되지 않는 \x (예: \0, \&, \,)도 글자 그대로 남게
+    return re.sub(r"(?<!\\)((?:\\\\)*)\\(?![\\/\"bfnrtu])", r"\1\\\\", text)
+
+
 def _extract_json(text):
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.M)
+    text = _fix_latex(text)
+    if text.lstrip().startswith("{"):
+        many = _objects(text)  # 대괄호를 빼먹은 배열
+        if many:
+            return many
     first = min((i for i in (text.find("["), text.find("{")) if i != -1), default=-1)
     order = (("{", "}"), ("[", "]")) if first != -1 and text[first] == "{" else (("[", "]"), ("{", "}"))
     for opener, closer in order:
