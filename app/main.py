@@ -74,6 +74,61 @@ def ping():
     return {"ok": True}
 
 
+# ---------- 설치형: 처음 설정 마법사 ----------
+@app.get("/api/runtime")
+def runtime_status():
+    from . import runtime
+
+    return runtime.status() | {"provider": config.get("llm_provider")}
+
+
+@app.get("/api/runtime/hardware")
+def runtime_hardware():
+    from . import runtime
+
+    hw = runtime.hardware()
+    return {"hardware": hw, "recommend": runtime.recommend(hw), "existing": runtime.existing_models(),
+            "choices": runtime.MODEL_CHOICES}
+
+
+class SetupIn(BaseModel):
+    engine: bool = True
+    engine_kind: str = "vulkan"
+    model: bool = True
+    model_choice: str = "e4b"
+    existing_model: str | None = None
+    cuda: bool = False
+    whisper: bool = True
+    whisper_model: str = "small"
+
+
+@app.post("/api/runtime/setup")
+def runtime_setup(body: SetupIn):
+    from . import runtime
+
+    config.save(llm_provider="builtin", whisper_model=body.whisper_model)
+    llm._health_cache["t"] = 0
+    ingest.reset_whisper()
+    runtime.run_setup(body.model_dump())
+    return {"started": True}
+
+
+@app.post("/api/runtime/llm/restart")
+def runtime_llm_restart():
+    from . import runtime
+
+    ok = runtime.restart_llm()
+    llm._health_cache["t"] = 0
+    return {"ok": ok}
+
+
+@app.post("/api/runtime/extension")
+def runtime_extension():
+    from . import runtime
+
+    return runtime.open_extension_install()
+
+
 @app.get("/api/health")
 def health():
     return {"llm": llm.health(), "whisper": ingest.whisper_status(), "data_dir": str(config.DATA_DIR)}
@@ -86,6 +141,7 @@ def settings_get():
 
 
 class SettingsIn(BaseModel):
+    llm_provider: str | None = None
     llm_url: str | None = None
     llm_model: str | None = None
     llm_api_key: str | None = None

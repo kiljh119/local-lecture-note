@@ -15,6 +15,11 @@ def _add_cuda_dlls():
     """pip으로 설치한 nvidia-cublas / cudnn DLL을 Windows에서 찾게 해요."""
     if sys.platform != "win32":
         return
+    # 설치형: 설정 마법사가 받은 DLL 폴더
+    cuda = config.APP_HOME / "cuda"
+    if cuda.exists() and any(cuda.glob("*.dll")):
+        os.add_dll_directory(str(cuda))
+        os.environ["PATH"] = str(cuda) + os.pathsep + os.environ["PATH"]
     roots = [Path(p) for p in site.getsitepackages()] + [Path(sys.prefix) / "Lib" / "site-packages"]
     for root in roots:
         nv = root / "nvidia"
@@ -57,8 +62,10 @@ def get_whisper():
             if comp == "auto":
                 # NVIDIA GPU: 8GB에서도 LLM과 같이 올라가게 int8_float16 / CPU: int8
                 comp = "int8_float16" if dev == "cuda" else "int8"
+            if dev == "cuda" and config.FROZEN and not any((config.APP_HOME / "cuda").glob("cudnn*.dll")):
+                dev, comp = "cpu", "int8"  # GPU 가속을 안 받았으면 CPU로
             try:
-                _model = WhisperModel(name, device=dev, compute_type=comp)
+                _model = WhisperModel(name, device=dev, compute_type=comp, download_root=str(config.APP_HOME / "hf") if config.FROZEN else None)
             except Exception as e:  # noqa: BLE001  GPU 실패 시 CPU로
                 print("[whisper] GPU 로드 실패, CPU로 전환:", e)
                 dev, comp = "cpu", "int8"

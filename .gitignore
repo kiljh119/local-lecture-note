@@ -10,3 +10,6 @@ venv/
 .vscode/
 .idea/
 *.log
+
+# 설치 프로그램 빌드 결과
+packaging/Output/

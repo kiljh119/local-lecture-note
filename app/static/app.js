@@ -670,16 +670,23 @@ $("#search-form").onsubmit = async (e) => {
 
 // ---------- 설정 (LLM 서버·모델, 받아쓰기) ----------
 const LLM_PRESETS = [
-  ["lmstudio", "LM Studio", "http://localhost:1234/v1"],
-  ["ollama", "Ollama", "http://localhost:11434/v1"],
+  ["builtin", "내장 엔진 (설치 프로그램에 포함 — 추천)", ""],
+  ["lmstudio", "LM Studio", "http://127.0.0.1:1234/v1"],
+  ["ollama", "Ollama", "http://127.0.0.1:11434/v1"],
   ["custom", "직접 입력 (OpenAI 호환 서버)", ""],
 ];
 async function renderSettings() {
-  const s = await api("/api/settings");
-  const h = await api("/api/health");
-  const preset = LLM_PRESETS.find((p) => p[2] && s.llm_url.startsWith(p[2]))?.[0] || "custom";
+  const [s, h, rt] = await Promise.all([api("/api/settings"), api("/api/health"), api("/api/runtime")]);
+  const preset = s.llm_provider === "builtin" ? "builtin"
+    : LLM_PRESETS.find((p) => p[2] && s.llm_url.replace("localhost", "127.0.0.1").startsWith(p[2]))?.[0] || "custom";
   showRange(`<div class="eyebrow">처음 한 번만</div><div class="head"><h1>설정</h1></div>
-    <p class="muted">강의 정리는 이 컴퓨터에서 도는 LLM이 해요. LM Studio나 Ollama 중 하나를 켜고, 아래에서 연결하면 돼요.</p>
+    <p class="muted">강의 정리는 이 컴퓨터에서 도는 LLM이 해요. 내장 엔진을 쓰거나, LM Studio·Ollama에 연결할 수 있어요.</p>
+
+    <h3>내장 엔진</h3>
+    <div class="card"><div class="field"><div class="lbl">상태</div><div>${rt.ready
+      ? `${rt.llm_running ? `<span class="result-ok">실행 중</span>` : `<span class="muted">꺼짐</span>`} · ${esc(rt.model?.name || "")} · llama.cpp ${esc(rt.engine?.version || "")}`
+      : `<span class="muted">아직 준비하지 않았어요</span>`}</div></div>
+      <div class="toolbar" style="margin:10px 0 0"><button id="st-setup">${ic("download")}처음 설정 열기</button>${rt.ready ? `<button id="st-restart">${ic("refresh")}엔진 다시 시작</button>` : ""}<span id="st-rt-msg" class="small"></span></div></div>
 
     <h3>LLM 연결</h3>
     <div class="card">
@@ -727,7 +734,11 @@ async function renderSettings() {
   document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b.id === "btn-settings"));
   $("#st-preset").value = preset;
   $("#st-wmodel").value = s.whisper_model; $("#st-wdev").value = s.whisper_device; $("#st-wcomp").value = s.whisper_compute;
-  $("#st-preset").onchange = () => { const p = LLM_PRESETS.find((x) => x[0] === $("#st-preset").value); if (p[2]) $("#st-url").value = p[2]; loadModels(); };
+  const toggleExternal = () => document.querySelectorAll("#st-url, #st-key, #st-model, #st-load").forEach((el) => (el.disabled = $("#st-preset").value === "builtin"));
+  $("#st-preset").onchange = () => { const p = LLM_PRESETS.find((x) => x[0] === $("#st-preset").value); if (p[2]) $("#st-url").value = p[2]; toggleExternal(); if (p[0] !== "builtin") loadModels(); };
+  toggleExternal();
+  $("#st-setup").onclick = renderSetup;
+  $("#st-restart") && ($("#st-restart").onclick = async () => { $("#st-rt-msg").innerHTML = `<span class="spin"></span> 다시 시작하는 중`; const r = await api("/api/runtime/llm/restart", { method: "POST" }); $("#st-rt-msg").innerHTML = r.ok ? `<span class="result-ok">실행 중</span>` : `<span class="result-bad">시작하지 못했어요</span>`; refreshHealth(); });
   const loadModels = async () => {
     $("#st-models-msg").innerHTML = `<span class="spin"></span>`;
     const r = await api("/api/settings/models", { method: "POST", body: JSON.stringify({ llm_url: $("#st-url").value, llm_api_key: $("#st-key").value }) });
@@ -738,7 +749,7 @@ async function renderSettings() {
   };
   $("#st-load").onclick = loadModels;
   $("#st-save").onclick = async () => {
-    await api("/api/settings", { method: "POST", body: JSON.stringify({ llm_url: $("#st-url").value.trim(), llm_api_key: $("#st-key").value, llm_model: $("#st-model").value, llm_thinking_off: $("#st-think").checked }) });
+    await api("/api/settings", { method: "POST", body: JSON.stringify({ llm_provider: $("#st-preset").value === "builtin" ? "builtin" : "external", llm_url: $("#st-url").value.trim(), llm_api_key: $("#st-key").value, llm_model: $("#st-model").value, llm_thinking_off: $("#st-think").checked }) });
     $("#st-test-msg").innerHTML = `<span class="result-ok">저장했어요</span>`; refreshHealth();
   };
   $("#st-test").onclick = async () => {
@@ -752,12 +763,84 @@ async function renderSettings() {
   };
 }
 $("#btn-settings").onclick = renderSettings;
+
+// ---------- 처음 설정 마법사 (설치형) ----------
+const gb = (b) => (b / 1e9).toFixed(b > 1e9 ? 1 : 2) + "GB";
+async function renderSetup() {
+  const [hw, rt] = await Promise.all([api("/api/runtime/hardware"), api("/api/runtime")]);
+  const h = hw.hardware, rec = hw.recommend;
+  const ex = hw.existing.filter((m) => /gemma|qwen|llama|mistral|exaone/i.test(m.name));
+  showRange(`<div class="eyebrow">처음 한 번만 · 약 5~15분</div><div class="head"><h1>처음 설정</h1></div>
+    <p class="muted">강의를 정리하는 AI(LLM)와 받아쓰기 모델을 이 컴퓨터에 준비해요. 한 번만 하면 인터넷 없이도 써요.</p>
+    <h3>1 · 이 컴퓨터</h3>
+    <div class="card"><div class="field"><div class="lbl">그래픽카드</div><div>${esc(h.gpu || "찾지 못함")}${h.vram_gb ? ` · VRAM ${h.vram_gb}GB` : ""}</div></div>
+      <div class="field"><div class="lbl">메모리</div><div>${h.ram_gb}GB</div></div>
+      <div class="field"><div class="lbl">AI 엔진</div><div>llama.cpp ${rec.engine === "vulkan" ? "Vulkan (GPU 가속)" : "CPU"} <span class="muted small">· 약 ${rec.engine === "vulkan" ? "40" : "25"}MB</span></div></div></div>
+    <h3>2 · 정리용 AI 모델</h3>
+    <div class="card" id="su-models">
+      ${ex.map((m, i) => `<label class="field" style="cursor:pointer"><div><input type="radio" name="mdl" value="ex:${esc(m.path)}" ${i === 0 ? "checked" : ""} style="width:auto"> <b>이미 있는 모델 쓰기</b></div>
+        <div>${esc(m.name)} <span class="muted small">· ${m.size_gb}GB · 내려받기 없음</span></div></label>`).join("")}
+      ${Object.entries(hw.choices).map(([k, c]) => `<label class="field" style="cursor:pointer"><div><input type="radio" name="mdl" value="${k}" ${!ex.length && k === rec.model ? "checked" : ""} style="width:auto"> <b>${esc(c.name)}</b> ${k === rec.model ? `<span class="tag ok">추천</span>` : ""}</div>
+        <div>${esc(c.hint)} <span class="muted small">· ${c.size_gb}GB 내려받기</span></div></label>`).join("")}
+    </div>
+    <h3>3 · 받아쓰기</h3>
+    <div class="card">
+      <div class="field"><div class="lbl">Whisper 모델</div><div><select id="su-wm">
+        <option value="large-v3-turbo">large-v3-turbo · 가장 정확 (1.6GB, NVIDIA GPU 권장)</option>
+        <option value="medium">medium · 정확 (1.5GB)</option><option value="small">small · 빠름 (0.5GB, CPU용)</option></select></div></div>
+      ${h.nvidia ? `<label class="field" style="cursor:pointer"><div class="lbl"><input type="checkbox" id="su-cuda" checked style="width:auto"> GPU 가속</div>
+        <div>NVIDIA GPU로 받아쓰기를 5~10배 빠르게 <span class="muted small">· 약 1GB 추가</span></div></label>` : ""}
+    </div>
+    <div class="toolbar" style="margin-top:18px"><button class="primary" id="su-go">${ic("download")}설치 시작</button><span class="muted small" id="su-msg"></span></div>
+    <div id="su-progress"></div>
+    <div id="su-ext" hidden>
+      <h3>4 · 크롬 확장 (선택)</h3>
+      <div class="card"><p class="muted">LMS·유튜브에서 바로 보내고, 과제 마감을 사이드 패널에서 봐요. 크롬 정책상 마지막 버튼은 직접 눌러야 해요.</p>
+        <ol class="steps"><li>아래 버튼을 누르면 크롬 확장 페이지가 열리고, 확장 폴더 경로가 복사돼요.</li>
+        <li>오른쪽 위 <b>개발자 모드</b>를 켜요.</li><li><b>압축해제된 확장 프로그램 로드</b> → 주소창에 <b>Ctrl+V</b> → 폴더 선택.</li></ol>
+        <div class="toolbar"><button class="primary" id="su-extbtn">${ic("link")}크롬 확장 설치 열기</button><span class="muted small" id="su-extmsg"></span></div></div>
+      <div class="toolbar" style="margin-top:14px"><button class="primary" id="su-done">${ic("check")}시작하기</button></div>
+    </div>`);
+  document.querySelectorAll(".nav button").forEach((b) => b.classList.remove("on"));
+  $("#su-wm").value = rec.whisper_model;
+  $("#su-extbtn").onclick = async () => { const r = await api("/api/runtime/extension", { method: "POST" }); $("#su-extmsg").textContent = r.ok ? `경로 복사됨: ${r.path}` : r.error; };
+  $("#su-done").onclick = () => { location.hash = ""; location.reload(); };
+  if (rt.ready && rt.llm_running) { $("#su-msg").textContent = "이미 준비돼 있어요. 다시 설치하려면 설치 시작을 누르세요."; $("#su-ext").hidden = false; }
+  $("#su-go").onclick = async () => {
+    const pick = document.querySelector("[name=mdl]:checked")?.value || rec.model;
+    const body = { engine: true, engine_kind: rec.engine, model: true, model_choice: pick.startsWith("ex:") ? "e4b" : pick,
+      existing_model: pick.startsWith("ex:") ? pick.slice(3) : null, cuda: !!$("#su-cuda")?.checked, whisper: true, whisper_model: $("#su-wm").value };
+    $("#su-go").disabled = true;
+    await api("/api/runtime/setup", { method: "POST", body: JSON.stringify(body) });
+    pollSetup();
+  };
+}
+const JOB_NAME = { engine: "AI 엔진", model: "정리용 AI 모델", cuda: "GPU 가속 라이브러리", whisper: "받아쓰기 모델" };
+async function pollSetup() {
+  const rt = await api("/api/runtime");
+  const jobs = Object.entries(rt.jobs);
+  if ($("#su-progress")) $("#su-progress").innerHTML = `<div class="card">${jobs.map(([k, j]) => {
+    const pct = j.total ? Math.round((j.done / j.total) * 100) : j.status === "완료" ? 100 : 0;
+    return `<div class="field"><div class="lbl">${JOB_NAME[k] || k}</div><div>
+      <div class="small ${j.status === "실패" ? "result-bad" : j.status === "완료" ? "result-ok" : "muted"}">${esc(j.status)}${j.total > 1 ? ` · ${gb(j.done)} / ${gb(j.total)}` : ""}${j.error ? ` — ${esc(j.error)}` : ""}</div>
+      <div class="bar"><i style="width:${pct}%"></i></div></div></div>`;
+  }).join("")}${rt.ready && !jobs.some(([, j]) => !["완료", "실패"].includes(j.status)) ? `<div class="field"><div class="lbl">AI 엔진 실행</div><div class="${rt.llm_running ? "result-ok" : "muted"} small">${rt.llm_running ? "실행 중 — 준비 끝!" : "모델 불러오는 중…"}</div></div>` : ""}</div>`;
+  const busy = jobs.some(([, j]) => !["완료", "실패"].includes(j.status));
+  const failed = jobs.some(([, j]) => j.status === "실패");
+  if (busy || (rt.ready && !rt.llm_running && !failed)) return setTimeout(pollSetup, 1000);
+  if ($("#su-go")) { $("#su-go").disabled = false; $("#su-msg").textContent = failed ? "일부가 실패했어요. 인터넷을 확인하고 다시 눌러 주세요." : "준비 끝!"; }
+  if (!failed && $("#su-ext")) $("#su-ext").hidden = false;
+  refreshHealth();
+}
 function refreshHealth() {
   api("/api/health").then((h) => {
     const d = $("#llm-dot");
     d.className = h.llm.ok && h.llm.loaded !== false ? "ok" : "bad";
     d.title = !h.llm.ok ? "LLM 서버에 연결할 수 없어요 — 설정에서 확인하세요" : h.llm.loaded === false ? `모델 ${h.llm.configured}이(가) 로드되지 않았어요` : "LLM 연결됨: " + h.llm.configured;
-    if (!h.llm.ok && !state.lectures.length && !location.hash) renderSettings(); // 처음 실행이면 설정부터
+    if (!h.llm.ok && !location.hash && !state.current) {
+      // 처음 실행이면: 설치형은 설정 마법사, 아니면 설정 화면
+      api("/api/runtime").then((rt) => (rt.frozen || rt.provider === "builtin") && !rt.ready ? renderSetup() : !state.lectures.length && renderSettings());
+    }
   });
 }
 $("#empty-upload").onclick = () => $("#btn-upload").click();
@@ -767,6 +850,7 @@ $("#empty-link").onclick = () => $("#btn-link").click();
 refreshHealth();
 refreshBadges();
 if (location.hash === "#settings") setTimeout(renderSettings, 300);
+if (location.hash === "#setup") setTimeout(renderSetup, 300);
 const qParam = new URLSearchParams(location.search).get("q");
 if (qParam) setTimeout(() => { $("#search-in").value = qParam; $("#search-form").requestSubmit(); }, 300);
 if (location.hash === "#review") setTimeout(() => $("#btn-review").click(), 300);
