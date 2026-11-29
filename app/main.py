@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, course, ingest, llm, lms, rag, review, store, study
+from . import config, course, ingest, llm, lms, notes, rag, review, store, study
 
 app = FastAPI(title="로컬 강의노트")
 # 크롬 확장이 LMS 페이지에서 이 서버로 요청할 수 있게
@@ -70,7 +70,7 @@ def _progress(lid):
 # ---------- 강의 ----------
 @app.get("/api/health")
 def health():
-    return {"llm": llm.health(), "whisper": ingest.whisper_status()}
+    return {"llm": llm.health(), "whisper": ingest.whisper_status(), "data_dir": str(config.DATA_DIR)}
 
 
 # ---------- 설정 (LLM 서버·모델, 받아쓰기) ----------
@@ -238,7 +238,7 @@ def lecture(lid: str):
     if not m:
         raise HTTPException(404)
     names = ["transcript", "transcript_ko", "sections", "summary", "concepts", "quiz", "flashcards", "mindmap",
-             "materials", "marks", "deeper"]
+             "materials", "marks", "deeper", "handnotes"]
     return {"meta": m, **{n: store.read(lid, n) for n in names}}
 
 
@@ -289,6 +289,31 @@ async def materials(lid: str, file: UploadFile = File(...)):
         return ingest.add_material(lid, p)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+
+
+class HandIn(BaseModel):
+    file: str
+
+
+@app.post("/api/lectures/{lid}/handnotes")
+def handnotes(lid: str, body: HandIn):
+    """강의자료(PDF·PPT)에 손글씨 필기를 입혀요."""
+    def run(lid):
+        store.update_meta(lid, status="필기 준비 중", error=None)
+        notes.make_handnotes(lid, Path(body.file).name, lambda s: store.update_meta(lid, status=s))
+        store.update_meta(lid, status="완료")
+
+    jobs.put((run, (lid,)))
+    return {"queued": True}
+
+
+@app.get("/api/lectures/{lid}/materials/{name}")
+def material_file(lid: str, name: str, download: bool = False):
+    f = (store.lecture_dir(lid) / "materials" / Path(name).name).resolve()
+    if not f.exists():
+        raise HTTPException(404)
+    return FileResponse(f, filename=f.name if download else None,
+                        content_disposition_type="attachment" if download else "inline")
 
 
 REGEN = {

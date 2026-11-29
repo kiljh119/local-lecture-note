@@ -422,8 +422,23 @@ document.addEventListener("click", async (e) => {
 function renderMaterials(p, mats) {
   p.innerHTML = `<div class="card"><div class="muted small">PDF, PPTX, DOCX를 올리면 질문하기 검색과 요약에 같이 쓰여요.</div>
     <div class="ask-row"><input type="file" id="mat-in" accept=".pdf,.pptx,.docx,.txt,.md"><button id="mat-up" class="primary">올리기</button></div></div>`
-    + (mats || []).map((m) => `<div class="card"><b>${ic("file")}${esc(m.file)}</b> <span class="muted small">${m.pages.length}쪽</span>
-      <details><summary class="muted small">내용 보기</summary>${m.pages.map((x) => `<p><b>p.${x.page}</b> ${esc(x.text.slice(0, 600))}</p>`).join("")}</details></div>`).join("");
+    + (mats || []).map((m) => {
+      const canNote = /\.(pdf|pptx?)$/i.test(m.file);
+      const hn = state.data.handnotes && state.data.handnotes.file === m.file ? state.data.handnotes : null;
+      const url = hn ? `/api/lectures/${state.current}/materials/${encodeURIComponent(hn.out)}` : "";
+      return `<div class="card"><div class="head"><div><b>${ic("file")} ${esc(m.file)}</b> <span class="muted small">${m.pages.length}쪽</span></div>
+        <div class="head-actions">${canNote ? `<button class="${hn ? "" : "primary"}" data-hand="${esc(m.file)}">${ic("pen")}${hn ? "필기 다시 만들기" : "손글씨 필기 만들기"}</button>` : ""}</div></div>
+        ${canNote && !hn ? `<div class="muted small">슬라이드마다 교수님이 한 말을 찾아 여백에 손글씨 메모·형광펜·밑줄·중요 표시를 그려요.</div>` : ""}
+        ${hn ? `<div class="toolbar" style="margin:10px 0"><a href="${url}" target="_blank"><button>${ic("book")}필기 노트 열기</button></a>
+          <a href="${url}?download=true"><button>${ic("download")}PDF 다운로드</button></a></div>
+          <iframe src="${url}#view=FitH" title="필기 노트" style="width:100%;height:520px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)"></iframe>` : ""}
+        <details><summary class="muted small">내용 보기</summary>${m.pages.map((x) => `<p><b>p.${x.page}</b> ${esc(x.text.slice(0, 600))}</p>`).join("")}</details></div>`;
+    }).join("");
+  p.querySelectorAll("[data-hand]").forEach((b) => (b.onclick = async () => {
+    b.disabled = true; b.innerHTML = `<span class="spin"></span> 필기 준비 중`;
+    await api(`/api/lectures/${state.current}/handnotes`, { method: "POST", body: JSON.stringify({ file: b.dataset.hand }) });
+    loadList(); setTimeout(() => openLecture(state.current, true), 600);
+  }));
   $("#mat-up").onclick = async () => {
     const f = $("#mat-in").files[0]; if (!f) return;
     const fd = new FormData(); fd.append("file", f);
