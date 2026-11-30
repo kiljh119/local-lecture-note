@@ -647,9 +647,13 @@ class LectureView(QWidget):
                 rows.append((tr[i]["start"], k or orig, ""))
             elif mode == "both":
                 rows.append((tr[i]["start"], orig, k or ""))
-            else:
+            else:  # 원문: 문장 중간에서 끊긴 줄을 한 문장으로 묶어서
                 rows.append((tr[i]["start"], tr[i]["text"], ""))
             i = j
+        if mode == "orig" or not use_ko:
+            from app.study import sentence_groups
+
+            rows = [(tr[g[0]]["start"], " ".join(tr[k]["text"].strip() for k in g), "") for g in sentence_groups(tr)]
         # 섹션 제목 아래로 묶기 (제목을 누르면 접기·펼치기) + 섹션 바로가기 + 찾기
         secs = sorted(self.d.get("sections") or [], key=lambda x: x["start"])
         heads = []  # (헤더 행 번호, 섹션)
@@ -788,6 +792,10 @@ class LectureView(QWidget):
         hd = QHBoxLayout()
         hd.setSpacing(8)
         hd.addWidget(label(c["term"], "H3", wrap=True), 1)
+        if c.get("emphasized"):  # 강사가 특히 강조한 개념
+            em = label("강사 강조", "TagWarn")
+            em.setToolTip("강의에서 '중요하다·꼭 알아야 한다'고 강조한 개념이에요")
+            hd.addWidget(em, 0, Qt.AlignTop)
         dots = label("".join("●" if i < c.get("importance", 2) else "○" for i in range(3)), "Faint")
         dots.setStyleSheet(f"color:{T['accent']}; letter-spacing:2px;")
         dots.setToolTip(f"중요도 {c.get('importance', 2)}/3")
@@ -975,6 +983,8 @@ class LectureView(QWidget):
 
     def _question(self, i, q, on_result):
         c = Card()
+        if q.get("concept"):  # 이 문제가 묻는 개념
+            c.add(label(q["concept"], "Faint"))
         c.add(row(label(TYPE_LABEL.get(q["type"], "문제"), "TagAccent"), label(f"{i + 1}. {q['question']}", "H3", wrap=True), stretch_last=False))
         exp = QWidget()
         ev = QVBoxLayout(exp)

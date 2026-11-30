@@ -139,22 +139,48 @@ def make_summary(lid):
 # ---------- 3. 핵심 개념 ----------
 def make_concepts(lid):
     sections = store.read(lid, "sections") or make_sections(lid)
-    prompt = ("아래 강의 섹션 요약에서 핵심 개념/용어를 10~20개 뽑으세요. 반드시 [ ]로 감싼 배열로.\n"
-              "- term: '한국어 (English)' 꼴 (영어 용어가 있으면)\n"
-              "- definition: 강의에서 설명한 방식대로 1~3문장\n"
-              "- general: 교과서·사전식 일반 정의 1문장\n"
-              "- aliases: 다른 이름·약어 (없으면 빈 배열)\n"
-              "- includes: 이 개념에 포함되는(하위) 개념, prereq: 먼저 알아야 할 개념, compare: 비교·대조되는 개념 — 각각 0~3개. "
-              "이 목록의 다른 term이면 term 그대로, 아니면 '한국어 (English)' 꼴\n"
-              "- importance: 1~3 (3이 가장 중요), time: 처음 나온 시간 mm:ss\n"
-              '형식: [{"term":"...","definition":"...","general":"...","aliases":["..."],"includes":["..."],"prereq":["..."],'
-              '"compare":["..."],"importance":3,"time":"mm:ss"}]\n\n'
-              + _sections_text(sections))
-    res = []
-    for _ in range(2):  # 비어 있으면 한 번 더 (빈 결과는 저장하지 않아요)
-        res = [c for c in llm.as_list(llm.ask_json(SYS, prompt, max_tokens=3000), "concepts", "terms") if c.get("term")]
-        if res:
-            break
+    dur = store.meta(lid).get("duration") or 1800
+    n_lo, n_hi = max(8, round(dur / 180)), min(25, max(12, round(dur / 130)))  # 강의 길이에 맞춰 (52분 → 약 17~24개)
+    from concurrent.futures import ThreadPoolExecutor
+
+    def ask_part(secs, lo, hi):
+        prompt = (f"아래 강의 섹션 요약에서 핵심 개념/용어를 {lo}~{hi}개 뽑으세요. 반드시 [ ]로 감싼 배열로.\n"
+                  "이 강의에서만 다룬 구체적인 개념을 고르세요: 기법·모델·수식·변수·실험 결과·비교 포인트처럼 시험에 나올 만한 것. "
+                  "'가우시안 분포', '조건부 분포' 같은 배경 상식은 강의에서 따로 설명한 경우에만.\n"
+                  "- term: '한국어 (English)' 꼴 (영어 용어가 있으면)\n"
+                  "- definition: 강의에서 설명한 방식대로 1~3문장\n"
+                  "- general: 교과서·사전식 일반 정의 1문장\n"
+                  "- aliases: 다른 이름·약어 (없으면 빈 배열)\n"
+                  "- includes: 이 개념에 포함되는(하위) 개념, prereq: 먼저 알아야 할 개념, compare: 비교·대조되는 개념 — 각각 0~3개. "
+                  "이 목록의 다른 term이면 term 그대로, 아니면 '한국어 (English)' 꼴\n"
+                  "- importance: 1~3 (3이 가장 중요), time: 처음 나온 시간 mm:ss\n"
+                  "- emphasized: 강사가 실제로 '중요하다·꼭 알아야 한다·시험에 나온다'고 말한 개념만 true (많아도 3~4개)\n"
+                  '형식: [{"term":"...","definition":"...","general":"...","aliases":["..."],"includes":["..."],"prereq":["..."],'
+                  '"compare":["..."],"importance":3,"emphasized":false,"time":"mm:ss"}]\n\n'
+                  + _sections_text(secs))
+        for _ in range(2):  # 비어 있으면 한 번 더 (빈 결과는 저장하지 않아요)
+            try:
+                got = [c for c in llm.as_list(llm.ask_json(SYS, prompt, max_tokens=6000), "concepts", "terms") if c.get("term")]
+            except llm.LLMError:
+                got = []
+            if got:
+                return got
+        return []
+
+    # 긴 강의는 앞·뒤 절반씩 나눠 동시에 뽑고 합쳐요 (한 번에 많이 뽑으라면 적게·뭉뚱그려 뽑아서)
+    if len(sections) >= 6:
+        half = len(sections) // 2
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            parts = list(ex.map(lambda x: ask_part(*x), [(sections[:half], (n_lo + 1) // 2, (n_hi + 1) // 2),
+                                                        (sections[half:], n_lo // 2, n_hi // 2)]))
+    else:
+        parts = [ask_part(sections, n_lo, n_hi)]
+    res, seen = [], set()
+    for c in [c for part in parts for c in part]:
+        key = re.sub(r"\s|\(.*?\)", "", str(c["term"])).lower()
+        if key and key not in seen:
+            seen.add(key)
+            res.append(c)
     if not res:
         raise llm.LLMError("핵심 개념을 뽑지 못했어요")
     concepts = [
@@ -166,11 +192,26 @@ def make_concepts(lid):
             "related": [str(a).strip() for a in (c.get("related") or []) if str(a).strip()][:4],
             **{k: [str(a).strip() for a in (c.get(k) or []) if str(a).strip()][:3] for k in ("includes", "prereq", "compare")},
             "importance": int(c.get("importance", 2) or 2),
+            "emphasized": c.get("emphasized") is True or str(c.get("emphasized")).lower() == "true",
             "time": parse_time(c.get("time", 0)),
         }
         for c in res
         if c.get("term")
     ]
+    # '강사 강조'는 AI 말 대신 받아쓰기로 확인: 이 개념이 나온 곳 근처에서 실제로 '중요·핵심·꼭·시험·기억'이라고 했는지
+    segs = store.read(lid, "transcript", [])
+    emph = re.compile(r"(중요|핵심|꼭 (알|기억|이해)|반드시|시험|기억하세요|강조|important|key point|exam)")
+    nospace = [re.sub(r"\s", "", (x.get("text") or "")).lower() for x in segs]
+    for c in concepts:
+        keys = [re.sub(r"\s", "", w) for w in _keywords(c)]
+        hit = False
+        for k, s in enumerate(segs):
+            if any(w in nospace[k] for w in keys):
+                around = " ".join((x.get("text") or "") for x in segs[max(0, k - 1): k + 2])
+                if emph.search(around.lower()):
+                    hit = True
+                    break
+        c["emphasized"] = hit
     store.write(lid, "concepts", concepts)
     return concepts
 
@@ -210,9 +251,9 @@ def concept_quotes(segs, concept, n=4):
 
 # ---------- 4. 퀴즈 ----------
 QUIZ_FMT = (
-    '형식: [{"type":"mc","question":"...","choices":["A","B","C","D"],"answer":0,"explanation":"...","time":"mm:ss"},'
-    ' {"type":"ox","question":"참/거짓 문장","answer":"O","explanation":"...","time":"mm:ss"},'
-    ' {"type":"blank","question":"핵심어가 ____ 로 비워진 문장","answer":"빈칸 정답","explanation":"...","time":"mm:ss"},'
+    '형식: [{"type":"mc","question":"...","choices":["A","B","C","D"],"answer":0,"explanation":"...","concept":"개념 이름","time":"mm:ss"},'
+    ' {"type":"ox","question":"참/거짓 문장","answer":"O","explanation":"...","concept":"개념 이름","time":"mm:ss"},'
+    ' {"type":"blank","question":"핵심어가 ____ 로 비워진 문장","answer":"빈칸 정답","explanation":"...","concept":"개념 이름","time":"mm:ss"},'
     ' {"type":"short","question":"...","answer":"정답 텍스트","explanation":"...","time":"mm:ss"}]\n'
     "mc의 answer는 정답 보기의 인덱스(0부터), ox의 answer는 \"O\" 또는 \"X\"입니다."
 )
@@ -228,7 +269,9 @@ def _quiz_prompt(context, n, avoid=None, style=None, difficulty="보통"):
         f"아래 강의 내용으로 시험 문제 {n}개를 만드세요. 객관식(mc) 약 55%, O/X(ox) 약 15%, 빈칸(blank) 약 15%, 단답형(short) 약 15%.\n"
         f"난이도: {DIFFICULTY.get(difficulty, DIFFICULTY['보통'])}\n"
         "오답 보기는 그럴듯하게 만드세요. 해설에는 왜 정답인지 설명하세요.\n"
-        "time에는 근거가 되는 강의 시간을 적으세요.\n" + QUIZ_FMT
+        "time에는 근거가 되는 강의 시간을 적으세요. concept에는 그 문제가 묻는 핵심 개념 이름을 적으세요.\n"
+        "강의 주제·발표자 이름·강의 순서 같은 뻔한 문제는 내지 말고, 개념의 정의·원리·이유·비교·적용(수식·예시 계산 포함)을 묻는 문제를 내세요.\n"
+        + QUIZ_FMT + '\n모든 문제에 "concept":"개념 이름" 을 넣으세요.'
     )
     if style:
         p += "\n\n[아래 기출문제의 스타일과 난이도를 참고하세요]\n" + style[:3000]
@@ -249,6 +292,7 @@ def _clean_quiz(items, lecture_id=None):
             "question": str(q.get("question", "")).strip(),
             "explanation": str(q.get("explanation", "")).strip(),
             "time": parse_time(q.get("time", 0)),
+            "concept": str(q.get("concept") or "").strip()[:60],
             "lecture_id": lecture_id,
         }
         if not item["question"]:
@@ -272,9 +316,9 @@ def _clean_quiz(items, lecture_id=None):
 
 
 def default_quiz_count(lid):
-    """강의 3분당 1문제, 5~12문제."""
+    """강의 2.5분당 1문제, 5~20문제 (52분 → 20문제)."""
     dur = store.meta(lid).get("duration") or 900
-    return max(5, min(12, round(dur / 180)))
+    return max(5, min(20, round(dur / 150)))
 
 
 def make_quiz(lid, n=None, new_set=False, difficulty="보통"):
@@ -282,10 +326,22 @@ def make_quiz(lid, n=None, new_set=False, difficulty="보통"):
     sections = store.read(lid, "sections") or make_sections(lid)
     sets = store.read(lid, "quiz", [])
     avoid = [q["question"] for s in sets for q in s["questions"]] if new_set else None
-    items = llm.ask_json(
-        SYS, _quiz_prompt(_sections_text(sections), n, avoid, difficulty=difficulty), temperature=0.7, max_tokens=4000
-    )
-    qs = _clean_quiz(llm.as_list(items, "questions", "quiz"), lid)
+    from concurrent.futures import ThreadPoolExecutor
+
+    # 문제가 많으면 강의 앞·뒤 절반씩 나눠 2개 동시에 (한 번에 길게 쓰다 끊기지 않게)
+    parts = [sections] if n <= 10 or len(sections) < 2 else [sections[: len(sections) // 2], sections[len(sections) // 2:]]
+    counts = [n] if len(parts) == 1 else [n // 2 + n % 2, n // 2]
+
+    def one(args):
+        secs, k = args
+        try:
+            items = llm.ask_json(SYS, _quiz_prompt(_sections_text(secs), k, avoid, difficulty=difficulty),
+                                 temperature=0.7, max_tokens=500 + 380 * k)
+            return _clean_quiz(llm.as_list(items, "questions", "quiz"), lid)
+        except llm.LLMError:
+            return []
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        qs = [q for part in ex.map(one, zip(parts, counts)) for q in part][:n]
     if not qs:
         raise llm.LLMError("퀴즈를 만들지 못했어요")
     name = f"세트 {len(sets) + 1 if new_set or not sets else 1} · {difficulty}"
@@ -451,6 +507,93 @@ def _translate_batch(title, part, before=()):
     return ko
 
 
+def fix_terms(lid, progress=None):
+    """받아쓰기에서 잘못 들은 전문 용어·고유명사 바로잡기 (예: 뉴립스 → NeurIPS, 속사과정 → 석사 과정).
+    AI가 구간마다 '틀린 말 → 맞는 말'을 찾고, 확실한 것만 전체에 바꿔요. 원래 글은 raw에 남겨요."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    segs = store.read(lid, "transcript", [])
+    if not segs or any(s.get("raw") for s in segs):
+        return {}
+    title = store.meta(lid).get("title", "")
+    chunks = chunk_transcript(segs)
+    if progress:
+        progress(f"용어 바로잡는 중 (0/{len(chunks)})")
+
+    def one(ch):
+        text = " ".join(s["text"] for s in ch)
+        try:
+            res = llm.ask_json(
+                SYS,
+                f"다음은 '{title}' 강의를 음성 인식으로 받아쓴 글이에요. 잘못 알아들은 전문 용어·고유명사·학회·사람 이름만 찾아 주세요. "
+                "예: '뉴립스'→'NeurIPS', '속사과정'→'석사 과정', '클라이드'→'DALL-E'. "
+                "문맥상 확실한 것만, 글에 그대로 있는 틀린 말을 적으세요. 말투·띄어쓰기·영어 음차(로스, 레이턴트 등 강사가 실제로 그렇게 말한 것)는 바꾸지 마세요.\n"
+                '형식: [{"wrong":"글에 있는 그대로","right":"올바른 말"}]  (없으면 [])\n\n' + text[:6000],
+                max_tokens=800, temperature=0.1)
+            return [r for r in llm.as_list(res, "fixes") if r.get("wrong") and r.get("right")]
+        except llm.LLMError:
+            return []
+
+    from difflib import SequenceMatcher
+
+    full = " ".join(s["text"] for s in segs)
+    hangul = lambda x: bool(re.fullmatch(r"[가-힣\s]+", x))  # noqa: E731
+    latin = lambda x: bool(re.fullmatch(r"[A-Za-z0-9\s\-.&]+", x))  # noqa: E731
+
+    def safe(w, ok):
+        """확실한 오인식 고침만: 수식·번역·추측은 빼요."""
+        if not (2 <= len(w) <= 30) or w == ok or w not in full:
+            return False
+        if re.search(r"[$\\{}^_]", ok) or w in ok or ok in w:  # 수식 넣기, 'VA'→'VAE' 같은 겹침
+            return False
+        sim = SequenceMatcher(None, w.replace(" ", ""), ok.replace(" ", "")).ratio()
+        if hangul(w) and hangul(ok):  # 한글 → 한글: 철자가 비슷할 때만 (가오시한→가우시안 O, 펑션→함수 X)
+            return sim >= 0.5
+        if hangul(w) and latin(ok):  # 한글 → 영어: 드물게 나온 고유명사만 (뉴립스→NeurIPS). 자주 나오면 강사가 실제로 그렇게 말한 것
+            return sum(c.isupper() for c in ok) >= 2 and len(ok.split()) <= 3 and full.count(w) <= 2
+        if latin(w) and latin(ok):  # 영어 → 영어: 철자가 비슷할 때만 (MSA→MSE)
+            return sim >= 0.6
+        return False
+
+    fixes = {}
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        for k, res in enumerate(ex.map(one, chunks)):
+            for r in res:
+                w, ok = str(r["wrong"]).strip(), str(r["right"]).strip()
+                if safe(w, ok):
+                    fixes[w] = ok
+            if progress:
+                progress(f"용어 바로잡는 중 ({k + 1}/{len(chunks)})")
+    if fixes:
+        for s in segs:
+            new = s["text"]
+            for w, ok in sorted(fixes.items(), key=lambda x: -len(x[0])):
+                if latin(w):  # 영어는 낱말 단위로만
+                    new = re.sub(rf"(?<![A-Za-z]){re.escape(w)}(?![A-Za-z])", ok, new)
+                else:
+                    new = new.replace(w, ok)
+            if new != s["text"]:
+                s["raw"] = s["text"]
+                s["text"] = new
+        store.write(lid, "transcript", segs)
+        store.update_meta(lid, term_fixes=fixes)
+    return fixes
+
+
+def sentence_groups(raw, max_lines=4):
+    """받아쓰기 줄(문장 중간에서 끊김)을 문장 단위로 묶은 줄 번호 목록. 번역·화면 표시에 같이 써요."""
+    out, cur = [], []
+    for i, s in enumerate(raw):
+        cur.append(i)
+        t = s["text"].rstrip()
+        gap = i + 1 < len(raw) and raw[i + 1]["start"] - s.get("end", s["start"]) > 2.5
+        end = re.search(r"[.?!][\"')\]]?$", t) or re.search(r"(습니다|입니다|니다|어요|아요|에요|예요|죠|네요|군요|거든요)$", t)
+        if end or gap or len(cur) >= max_lines or i == len(raw) - 1:
+            out.append(cur)
+            cur = []
+    return out
+
+
 def _is_ko(t):
     return bool(t) and bool(re.search("[가-힣]", t))
 
@@ -464,14 +607,7 @@ def translate_transcript(lid, progress=None, batch=20, workers=2):
     title = store.meta(lid).get("title", "")
     # 받아쓰기는 한 문장이 여러 줄로 끊겨 있어서, 줄마다 번역하면 AI가 문장 단위로 번역하다 한 줄씩 밀려요.
     # → 끊긴 줄을 문장으로 다시 묶어 문장마다 번역하고, 문장이 시작하는 줄에 번역을 달아요.
-    sent, cur = [], []
-    for i, s in enumerate(raw):
-        cur.append(i)
-        t = s["text"].rstrip()
-        gap = i + 1 < len(raw) and raw[i + 1]["start"] - s.get("end", s["start"]) > 2.5
-        if re.search(r"[.?!][\"')\]]?$", t) or gap or len(cur) >= 4 or i == len(raw) - 1:
-            sent.append(cur)
-            cur = []
+    sent = sentence_groups(raw)
     segs = [{"text": " ".join(raw[i]["text"].strip() for i in g), "start": raw[g[0]]["start"]} for g in sent]
     starts = list(range(0, len(segs), batch))
     ko_all = {}
@@ -533,6 +669,10 @@ def generate_all(lid, progress):
     bad_ko = bool(heads) and sum(1 for s in heads if re.search("[가-힣]", s.get("text", ""))) < len(heads) * 0.5  # 예전 버그로 영어 그대로 저장된 번역
     if bad_ko:
         (store.lecture_dir(lid) / "transcript_ko.json").unlink(missing_ok=True)
+    try:  # 잘못 들은 용어 먼저 바로잡기 (뉴립스 → NeurIPS)
+        fix_terms(lid, progress)
+    except Exception as e:  # noqa: BLE001
+        print(f"[study] 용어 바로잡기 실패: {e}")
     make_sections(lid, progress)
     steps = [
         ("요약 노트", make_summary),

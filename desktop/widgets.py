@@ -32,7 +32,7 @@ def math_markdown(text, px=15):
         if not r:
             out.append("`" + part[1] + "`")
             continue
-        img = f"![]({r[0].as_uri()})"
+        img = f"![수식]({r[0].as_uri()})"  # 대체 글이 비어 있으면 Qt가 그림을 버려요
         out.append(f"\n\n{img}\n\n" if part[2] else img)
     return "".join(out)
 
