@@ -198,8 +198,12 @@ def make_concepts(lid):
         for c in res
         if c.get("term")
     ]
-    # '강사 강조'는 AI 말 대신 받아쓰기로 확인: 이 개념이 나온 곳 근처에서 실제로 '중요·핵심·꼭·시험·기억'이라고 했는지
     segs = store.read(lid, "transcript", [])
+    try:  # 2단계: 강의에서 실제로 설명한 줄로 정의를 구체적으로
+        concepts = refine_concepts(lid, concepts, segs)
+    except Exception as e:  # noqa: BLE001
+        print(f"[study] 개념 다듬기 실패: {e}")
+    # '강사 강조'는 AI 말 대신 받아쓰기로 확인: 이 개념이 나온 곳 근처에서 실제로 '중요·핵심·꼭·시험·기억'이라고 했는지
     emph = re.compile(r"(중요|핵심|꼭 (알|기억|이해)|반드시|시험|기억하세요|강조|important|key point|exam)")
     nospace = [re.sub(r"\s", "", (x.get("text") or "")).lower() for x in segs]
     for c in concepts:
@@ -213,6 +217,55 @@ def make_concepts(lid):
                     break
         c["emphasized"] = hit
     store.write(lid, "concepts", concepts)
+    return concepts
+
+
+def refine_concepts(lid, concepts, segs):
+    """2단계: 개념마다 강의에서 실제로 설명한 줄들(앞뒤 문맥 포함)을 보여주고 정의를 구체적으로 다시 써요.
+    무엇인지 + 어떻게/왜 + 강의에 나온 예시·수치까지 2~3문장. (섹션 요약만 보고 쓰면 뭉뚱그려져서)"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    if not segs:
+        return concepts
+
+    def context(c):
+        lines = []
+        for t, _ in concept_quotes(segs, c, 4):
+            k = next((i for i, s in enumerate(segs) if s["start"] == t), None)
+            if k is not None:
+                lines.append(f"[{fmt_time(t)}] " + " ".join(s["text"] for s in segs[max(0, k - 1): k + 3]))
+        return "\n".join(lines)[:1600]
+
+    def one(batch):
+        body = "\n\n".join(f"### {i}. {c['term']}\n현재 정의: {c['definition']}\n강의에서 설명한 부분:\n{context(c) or '(없음)'}"
+                           for i, c in enumerate(batch))
+        try:
+            res = llm.ask_json(
+                SYS,
+                "아래 개념마다 '강의에서 설명한 부분'을 근거로 정의를 다시 쓰세요.\n"
+                "- definition: 2~3문장. 무엇인지 + 어떻게 동작하는지/왜 필요한지 + 강의에 나온 구체적인 예시·비유·수치·수식이 있으면 그것까지. "
+                "'~입니다' 대신 '~이다'로 끝나는 사전식 문체. 뭉뚱그린 말('중요한 개념이다', '사용된다')은 쓰지 마세요.\n"
+                "- general: 교과서식 일반 정의 1문장\n"
+                "- aliases: 다른 이름·약어\n"
+                '형식: [{"i":0,"definition":"...","general":"...","aliases":["..."]}]\n\n' + body,
+                max_tokens=2600, temperature=0.3)
+            return {int(r.get("i", -1)): r for r in llm.as_list(res, "concepts") if str(r.get("i", "")).lstrip("-").isdigit()}
+        except llm.LLMError:
+            return {}
+
+    batches = [concepts[k:k + 5] for k in range(0, len(concepts), 5)]
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        for batch, got in zip(batches, ex.map(one, batches)):
+            for i, c in enumerate(batch):
+                r = got.get(i) or {}
+                d = str(r.get("definition") or "").strip()
+                if len(d) >= len(c["definition"]) * 0.8 and len(d) >= 30:  # 더 짧아지면 원래 것 유지
+                    c["definition"] = d
+                if str(r.get("general") or "").strip():
+                    c["general"] = str(r["general"]).strip()
+                al = [str(a).strip() for a in (r.get("aliases") or []) if str(a).strip()]
+                if al:
+                    c["aliases"] = al[:4]
     return concepts
 
 
