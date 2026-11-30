@@ -65,25 +65,38 @@ LN.mountButton = function ({ site }) {
   chrome.storage.local.get(key, (r) => { if (r[key]) pos = r[key]; place(pos); });
   place(pos);
   addEventListener("resize", () => place(pos));
+  // 끌어서 옮기기: 포인터를 붙잡아(setPointerCapture) 영상 iframe 위에서 놓아도 꼭 끝나게 해요
+  // (예전엔 iframe 위에서 마우스를 놓으면 '놓음'을 못 받아 버튼이 마우스를 계속 따라다녔어요)
   let drag = null;
+  const endDrag = () => {
+    if (!drag) return;
+    try { drag.el.releasePointerCapture(drag.id); } catch {}
+    if (drag.moved) chrome.storage.local.set({ [key]: pos });
+    else w.classList.toggle("pinned");
+    drag = null;
+  };
   const startDrag = (e) => {
-    if (e.target.closest("button,select")) return;
-    drag = { x: e.clientX, y: e.clientY, r: pos.right, b: pos.bottom, moved: false };
+    if (e.button !== 0 || e.target.closest("button,select")) return;
+    const el = e.currentTarget;
+    drag = { x: e.clientX, y: e.clientY, r: pos.right, b: pos.bottom, moved: false, el, id: e.pointerId };
+    try { el.setPointerCapture(e.pointerId); } catch {}
     e.preventDefault();
   };
-  dot.addEventListener("mousedown", startDrag);
-  root.querySelector(".row").addEventListener("mousedown", startDrag);
-  addEventListener("mousemove", (e) => {
+  const moveDrag = (e) => {
     if (!drag) return;
+    if (e.buttons === 0) return endDrag();  // 버튼을 이미 놓았으면 바로 끝
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
     if (drag.moved) { pos = { right: drag.r - dx, bottom: drag.b - dy }; place(pos); }
-  });
-  addEventListener("mouseup", () => {
-    if (drag?.moved) chrome.storage.local.set({ [key]: pos });
-    else if (drag) w.classList.toggle("pinned");
-    drag = null;
-  });
+  };
+  for (const el of [dot, root.querySelector(".row")]) {
+    el.addEventListener("pointerdown", startDrag);
+    el.addEventListener("pointermove", moveDrag);
+    el.addEventListener("pointerup", endDrag);
+    el.addEventListener("pointercancel", endDrag);
+    el.addEventListener("lostpointercapture", () => drag && endDrag());
+  }
+  addEventListener("blur", endDrag);  // 다른 창·iframe으로 초점이 넘어가도 끝
 
   const lang = root.getElementById("lang");
   chrome.storage.sync.get({ language: "" }, (r) => (lang.value = r.language));

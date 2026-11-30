@@ -192,6 +192,28 @@ class SchedulePage(Scroll):
             b.clicked.connect(lambda: self.win.open_nav("extension"))
             c.add(row(b, "stretch"))
             self.add(c)
+        # 달력: 칸마다 그날 마감·일정, 날짜를 누르면 아래에 그날 목록
+        from .calendar_view import ScheduleCalendar
+
+        cal_card = Card()
+        cal = ScheduleCalendar(s.get("items", []))
+        cal_card.add(cal)
+        self.add(cal_card)
+        day_box = Card(flat=True)
+        self.add(day_box)
+
+        def show_day(d):
+            from .widgets import clear as _clear
+
+            _clear(day_box.lay)
+            its = [it for it in s.get("items", []) if it.get("due_ts") and time.localtime(it["due_ts"])[:3] == (d.year, d.month, d.day)]
+            day_box.add(label(f"{d.month}월 {d.day}일 ({'월화수목금토일'[d.weekday()]}) · {len(its)}개", "H3"))
+            if not its:
+                day_box.add(label("이날은 마감·일정이 없어요.", "Muted"))
+            for it in sorted(its, key=lambda x: x["due_ts"]):
+                day_box.add(self._item_row(it))
+        cal.picked.connect(show_day)
+        show_day(__import__("datetime").date.today())
         now = time.time()
         lt = time.localtime()
         week_start = now - (lt.tm_wday * 86400 + lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec)
@@ -209,26 +231,7 @@ class SchedulePage(Scroll):
             for k, it in enumerate(items):
                 if k:
                     card.add(hline())
-                left = QVBoxLayout()
-                left.setSpacing(1)
-                left.addWidget(label(it["title"], "H3", wrap=True))
-                due = time.strftime("%m/%d (%a) %H:%M", time.localtime(it["due_ts"])) if it.get("due_ts") else ""
-                left.addWidget(label(f"{self.TYPE.get(it.get('type'), '항목')} · {it.get('course', '')}{' · ' + due if due else ''}", "Faint"))
-                if it.get("note"):
-                    left.addWidget(label(it["note"], "Muted", wrap=True))
-                right = [self._badge(it)]
-                if it.get("url"):
-                    o = IconButton("LMS", "link", "Ghost")
-                    o.clicked.connect(lambda _=False, u=it["url"]: QDesktopServices.openUrl(QUrl(u)))
-                    right.append(o)
-                d = QPushButton("완료 취소" if it.get("done") else "완료")
-                d.clicked.connect(lambda _=False, i=it: (be.schedule_done(i["id"], not i.get("done")), self.draw()))
-                right.append(d)
-                h = QHBoxLayout()
-                h.addLayout(left, 1)
-                for w in right:
-                    h.addWidget(w)
-                card.add(h)
+                card.add(self._item_row(it))
             self.add(card)
         # LMS 받은 메시지·공지 한 줄 요약
         ns = [n for n in be.notices() if n.get("summary") or n.get("title")][:15]
@@ -259,6 +262,30 @@ class SchedulePage(Scroll):
                 card.add(h)
             self.add(card)
         self.end()
+
+    def _item_row(self, it):
+        """일정 한 줄: 제목·종류·과목·마감 + 남은 날짜 + LMS 열기 + 완료."""
+        left = QVBoxLayout()
+        left.setSpacing(1)
+        left.addWidget(label(it["title"], "H3", wrap=True))
+        lt = time.localtime(it["due_ts"]) if it.get("due_ts") else None
+        due = f"{lt.tm_mon}/{lt.tm_mday} ({'월화수목금토일'[lt.tm_wday]}) {lt.tm_hour:02d}:{lt.tm_min:02d}" if lt else ""
+        left.addWidget(label(f"{self.TYPE.get(it.get('type'), '항목')} · {it.get('course', '')}{' · ' + due if due else ''}", "Faint"))
+        if it.get("note"):
+            left.addWidget(label(it["note"], "Muted", wrap=True))
+        right = [self._badge(it)]
+        if it.get("url"):
+            o = IconButton("LMS", "link", "Ghost")
+            o.clicked.connect(lambda _=False, u=it["url"]: QDesktopServices.openUrl(QUrl(u)))
+            right.append(o)
+        d = QPushButton("완료 취소" if it.get("done") else "완료")
+        d.clicked.connect(lambda _=False, i=it: (be.schedule_done(i["id"], not i.get("done")), self.draw()))
+        right.append(d)
+        h = QHBoxLayout()
+        h.addLayout(left, 1)
+        for w in right:
+            h.addWidget(w)
+        return h
 
     @staticmethod
     def _badge(it):
