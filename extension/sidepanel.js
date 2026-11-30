@@ -121,12 +121,15 @@ async function fetchTodos() {
   return { courses, items };
 }
 
-// 받은 메시지·과목 공지 → 로컬 앱 (앱이 한 줄 요약 + 글 속 날짜를 일정에). 30분에 한 번
+// 받은 메시지·과목 공지 → 로컬 앱 (앱이 한 줄 요약 + 글 속 날짜를 일정에).
+// 설정: ntcAuto(자동 가져오기, 기본 꺼짐), ntcEvery(분), ntcDays(며칠 전 것까지)
 const htmlText = (h) => new DOMParser().parseFromString(h || "", "text/html").body.textContent.replace(/\s+\n/g, "\n").trim();
 async function syncNotices(courses, cname, force = false) {
   const { lastNotices = 0 } = await chrome.storage.local.get("lastNotices");
-  if (!force && Date.now() - lastNotices < 30 * 60e3) return 0;
-  const since = new Date(Date.now() - 200 * 864e5).toISOString();
+  const cfg = await chrome.storage.sync.get({ ntcAuto: false, ntcEvery: 60, ntcDays: 30 });
+  if (!force && (!cfg.ntcAuto || Date.now() - lastNotices < cfg.ntcEvery * 60e3)) return 0;
+  const cutoff = Date.now() - cfg.ntcDays * 864e5;  // 이 날짜보다 오래된 메시지·게시물은 안 가져와요
+  const since = new Date(cutoff).toISOString();
   const out = [];
   try {
     const codes = courses.map((c) => `context_codes[]=course_${c.id}`).join("&");
@@ -139,7 +142,7 @@ async function syncNotices(courses, cname, force = false) {
   } catch {}
   try {
     const convs = await canvas(`/api/v1/conversations?scope=inbox&per_page=30`, 1);
-    for (const c of convs.slice(0, 20)) {  // 오래된 것도 최근 20개 (지난 날짜는 일정에서 알아서 빠져요)
+    for (const c of convs.filter((c) => Date.parse(c.last_message_at) >= cutoff).slice(0, 30)) {
       let body = c.last_message || "";
       try {  // 미리보기 말고 전체 내용 (읽음 표시는 바꾸지 않아요)
         const full = await canvas(`/api/v1/conversations/${c.id}?auto_mark_as_read=false`);
@@ -153,6 +156,7 @@ async function syncNotices(courses, cname, force = false) {
     const rows = await send({ type: "scrapeBoard" });
     for (const r of rows || []) {
       const ts = Date.parse((r.date || "").replace(" ", "T") + ":00+09:00") / 1000;
+      if (ts && ts * 1000 < cutoff) continue;
       out.push({ id: `board:${r.no}:${r.title}`.slice(0, 120), kind: "announcement", course: cleanName(r.course || ""),
         title: r.title || "", body: `${r.title || ""} (작성: ${r.author || ""}, ${r.date || ""})`, date: ts || null, url: `${LMS}/accounts/1/external_tools/10?launch_type=global_navigation` });
     }
@@ -296,7 +300,7 @@ async function renderHome() {
 async function renderTodo() {
   const o = await chrome.storage.local.get({ tPeriod: "all", tSort: "due", tShow: "left" });
   $("#main").innerHTML = `<h2>할 일 · 일정</h2>
-    <div class="card wash"><div class="row"><div class="grow muted">LMS 메시지함·전체게시물을 AI가 읽고 한 줄 요약 + 날짜는 일정에 넣어요 (30분마다 자동)</div>
+    <div class="card wash"><div class="row"><div class="grow muted">LMS 메시지함·전체게시물을 AI가 읽고 한 줄 요약 + 날짜는 일정에 넣어요 (기간·자동 여부는 설정에서)</div>
       <button id="ntc">${ic("refresh")}지금 가져오기</button></div><div class="muted" id="ntcs"></div></div>
     <div class="filters"><div class="seg"><button data-show="left">남은 과제</button><button data-show="all">전체</button></div>
       <select id="period"><option value="all">전체 기간</option><option value="today">오늘</option><option value="week">이번 주</option><option value="24h">24시간 이내</option><option value="7d">7일 이내</option></select>
@@ -413,7 +417,8 @@ async function renderCourse(id, name) {
 
 // ---------- 설정 ----------
 async function renderSettings() {
-  const s = await chrome.storage.sync.get({ notify: true, notifyD3: true, notifyD1: true, notify3h: true, speed: "2", language: "", popup_lms: true, popup_youtube: true });
+  const s = await chrome.storage.sync.get({ notify: true, notifyD3: true, notifyD1: true, notify3h: true, speed: "2", language: "", popup_lms: true, popup_youtube: true,
+    ntcAuto: false, ntcEvery: "60", ntcDays: "30" });
   const serverCard = (health) => health?.ok
       ? `<div class="row">${ic("check")}<div class="grow"><div class="title">연결됨</div><div class="muted">LLM: ${health.data.llm.ok ? esc(health.data.llm.configured) : "<span class='warn-text'>LLM 서버 꺼짐 — 강의노트 설정에서 확인하세요</span>"}</div></div></div>`
       : `<div class="row">${ic("alert")}<div class="grow"><div class="title warn-text">꺼져 있어요</div><div class="muted">바탕화면의 로컬 강의노트 프로그램을 켜 주세요.</div></div></div>`;
@@ -424,6 +429,11 @@ async function renderSettings() {
       <label class="chk"><input type="checkbox" id="popup_lms">LMS 강의에서 오른쪽 아래 버튼 보이기</label>
       <label class="chk"><input type="checkbox" id="popup_youtube">유튜브에서 오른쪽 아래 버튼 보이기</label>
       <div class="muted">꺼도 이 사이드 패널에서는 지금 보는 강의를 그대로 받아쓸 수 있어요.</div></div>
+    <div class="eyebrow">LMS 메시지함·전체게시물 요약</div><div class="card">
+      <div class="row" style="margin-bottom:8px"><span class="grow">가져올 기간</span><select id="ntcDays"><option value="7">최근 7일</option><option value="14">최근 14일</option><option value="30">최근 30일</option><option value="60">최근 60일</option><option value="90">최근 90일</option><option value="180">최근 180일</option><option value="365">최근 1년</option></select></div>
+      <label class="chk"><input type="checkbox" id="ntcAuto">자동으로 가져오기</label>
+      <div class="row" style="margin:4px 0 6px"><span class="grow muted">자동으로 가져오는 간격</span><select id="ntcEvery"><option value="30">30분마다</option><option value="60">1시간마다</option><option value="180">3시간마다</option><option value="720">12시간마다</option><option value="1440">하루에 한 번</option></select></div>
+      <div class="muted">켜면 사이드 패널(홈·일정)을 열 때 간격이 지났으면 가져와요. 끄면 일정 화면의 '지금 가져오기'를 눌렀을 때만. 가져온 글은 이 컴퓨터의 AI가 한 줄로 요약하고 날짜는 일정에 넣어요.</div></div>
     <div class="eyebrow">마감 알림</div><div class="card">
       <label class="chk"><input type="checkbox" id="notify">알림 켜기</label>
       <div class="row"><label class="chk"><input type="checkbox" id="notifyD3">3일 전</label><label class="chk"><input type="checkbox" id="notifyD1">1일 전</label><label class="chk"><input type="checkbox" id="notify3h">3시간 전</label></div>
@@ -435,8 +445,8 @@ async function renderSettings() {
       <div class="muted" style="margin-top:6px">단축키 Alt+Shift+L — 지금 탭의 강의 받아쓰기</div></div>
     <div class="eyebrow">확장 데이터</div><div class="card"><div class="muted">버튼 위치·설정·알림 기록을 지워요. 강의노트는 지우지 않아요.</div>
       <div class="actions"><button id="clear">${ic("x")}확장 데이터 지우기</button></div></div>`;
-  for (const k of ["notify", "notifyD3", "notifyD1", "notify3h", "popup_lms", "popup_youtube"]) { $("#" + k).checked = s[k]; $("#" + k).onchange = () => chrome.storage.sync.set({ [k]: $("#" + k).checked }); }
-  for (const k of ["speed", "language"]) { $("#" + k).value = s[k]; $("#" + k).onchange = () => chrome.storage.sync.set({ [k]: $("#" + k).value }); }
+  for (const k of ["notify", "notifyD3", "notifyD1", "notify3h", "popup_lms", "popup_youtube", "ntcAuto"]) { $("#" + k).checked = s[k]; $("#" + k).onchange = () => chrome.storage.sync.set({ [k]: $("#" + k).checked }); }
+  for (const k of ["speed", "language", "ntcDays", "ntcEvery"]) { $("#" + k).value = s[k]; $("#" + k).onchange = () => chrome.storage.sync.set({ [k]: $("#" + k).value }); }
   api("/api/health").then((h) => $("#srv") && ($("#srv").innerHTML = serverCard(h)));
   $("#test").onclick = () => send({ type: "testNotify" });
   $("#clear").onclick = async () => { if (confirm("확장 데이터를 지울까요?")) { await chrome.storage.local.clear(); await chrome.storage.sync.clear(); renderSettings(); } };

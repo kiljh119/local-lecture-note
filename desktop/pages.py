@@ -236,7 +236,7 @@ class SchedulePage(Scroll):
             self.add(row(label("공지·메시지 요약", "H2"), "stretch"))
             c = Card(flat=True)
             c.add(label("크롬 확장이 LMS 메시지함·전체게시물을 가져오면 AI가 한 줄로 요약하고, 글 속 날짜(시험·과제·휴강…)는 위 일정에 넣어요. "
-                        "LMS 탭을 열어 두면 30분마다 자동으로, 바로 하려면 크롬 사이드 패널 → 일정 → '지금 가져오기'.", "Muted", wrap=True))
+                        "크롬 사이드 패널 → 일정 → '지금 가져오기'를 누르면 가져와요. 가져올 기간과 자동 가져오기는 사이드 패널 → 설정에서 정해요.", "Muted", wrap=True))
             self.add(c)
         if ns:
             self.add(row(label("공지·메시지 요약", "H2"), label("LMS 받은 메시지·과목 공지 · 날짜는 위 일정에 들어가요", "Faint"), "stretch"))

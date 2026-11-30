@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "로컬 강의노트",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "minimum_chrome_version": "116",
   "description": "고려대 LMS·유튜브 강의를 이 컴퓨터의 로컬 강의노트(localhost:8765)로 보내 받아쓰고 정리해요. 과제 마감·강의자료도 사이드 패널에서 관리해요.",
   "permissions": [
