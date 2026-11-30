@@ -126,6 +126,56 @@ def ext_hello(body: ExtHello):
     return {"ok": True}
 
 
+@app.get("/api/ext/pending")
+def ext_pending():
+    """확장이 대신 열어 영상을 찾아줄 LMS 페이지들 (90초 안에 다시 주지 않아요)."""
+    import time as _t
+
+    now, out = _t.time(), []
+    for lid, it in list(_pending_lms.items()):
+        if not store.meta(lid).get("id"):
+            _pending_lms.pop(lid, None)
+            continue
+        if now - it["given"] > 90:
+            it["given"] = now
+            out.append({"lid": lid, "url": it["url"], "title": it["title"]})
+    cmd = dict(_ext_cmd)
+    _ext_cmd.clear()
+    return {"items": out, **cmd}
+
+
+@app.post("/api/ext/reload")
+def ext_reload():
+    """확장에게 스스로 다시 불러오라고 (새 버전 설치 후 chrome://extensions 새로고침 대신, 30초 안에)."""
+    _ext_cmd["reload"] = True
+    return {"ok": True}
+
+
+class ResolveIn(BaseModel):
+    content_id: str = ""
+    title: str = ""
+    error: str = ""
+
+
+@app.post("/api/lectures/{lid}/resolve")
+def lms_resolve(lid: str, body: ResolveIn):
+    """확장이 찾은 LMS 영상 ID → 받아쓰기 시작."""
+    it = _pending_lms.pop(lid, None)
+    m = store.meta(lid)
+    if not m.get("id"):
+        raise HTTPException(404)
+    if body.error or not body.content_id:
+        store.update_meta(lid, status="실패", error=body.error or "LMS 페이지에서 강의 영상을 찾지 못했어요. 영상이 있는 강의 페이지 주소인지 확인해 주세요.")
+        return {"ok": False}
+    info = lms.commons_media("kucom.korea.ac.kr", body.content_id)
+    title = m.get("title")
+    if title in ("", None, "LMS 강의"):
+        title = body.title or info["title"]
+    store.update_meta(lid, title=title, key=f"kucom:{body.content_id}", status="대기 중")
+    jobs.put((_process, (lid, None, None, m.get("language") or None, info["media_urls"][0])))
+    return {"ok": True, "pending_left": len(_pending_lms), "was_pending": bool(it)}
+
+
 @app.get("/api/ext/status")
 def ext_status():
     import time as _t
@@ -324,12 +374,27 @@ class UrlIn(BaseModel):
     page_url: str = ""  # LMS 강의 페이지 (LMS에서 열기용)
 
 
+# LMS 강의 페이지 주소로 추가한 강의: 앱은 LMS에 로그인할 수 없어서, 로그인된 크롬 확장이 영상을 찾아 알려줘요
+_pending_lms = {}  # lid → {"url", "title", "given": 마지막으로 확장에 준 시각}
+_ext_cmd = {}  # 확장에 시킬 일: {"reload": True} (업데이트 후 확장 다시 불러오기)
+
+
 @app.post("/api/lectures/url")
 def add_url(body: UrlIn):
-    """유튜브 링크, 또는 고려대 Commons 강의 링크(kucom.korea.ac.kr/em/...)."""
+    """유튜브 링크, 고려대 LMS 강의 페이지(mylms.korea.ac.kr/courses/…), Commons 영상 링크(kucom.korea.ac.kr/em/…)."""
+    if lms.is_lms_page(body.url) and not lms.parse_commons_url(body.url):
+        key = "lmspage:" + body.url.split("?")[0].rstrip("/")
+        if not body.force and (dup := _find_by_key(key)):
+            return dup | {"duplicate": True}
+        lid = store.create(body.title or "LMS 강의", body.course_name, f"LMS: {body.url}", body.lecture_no)
+        store.update_meta(lid, key=key, page_url=body.url, language=body.language or None,
+                          status="크롬 확장이 영상 찾는 중" if ext_status()["connected"] else "크롬 확장 연결 기다리는 중")
+        _pending_lms[lid] = {"url": body.url, "title": body.title, "given": 0}
+        return store.meta(lid)
     key = lms.source_key(body.url)
     if not key:
-        raise HTTPException(400, "유튜브 링크나 고려대 LMS 강의 링크를 넣어 주세요")
+        raise HTTPException(400, "유튜브 링크, LMS 강의 페이지 주소(mylms.korea.ac.kr/courses/…), "
+                                 "kucom.korea.ac.kr/em/… 링크를 넣어 주세요")
     if not body.force and (dup := _find_by_key(key)):
         return dup | {"duplicate": True}
     c = lms.parse_commons_url(body.url)
@@ -661,6 +726,28 @@ class SchedIn(BaseModel):
 @app.post("/api/schedule")
 def schedule_sync(body: SchedIn):
     return review.save_schedule(body.school, body.courses, body.items)
+
+
+class NoticesIn(BaseModel):
+    items: list[dict]
+
+
+@app.post("/api/lms/notices")
+def lms_notices(body: NoticesIn):
+    """확장이 가져온 LMS 받은 메시지·공지 → 새것만 AI로 요약하고 날짜는 일정에 (백그라운드)."""
+    from . import notices
+
+    new = notices.save_incoming(body.items)
+    if new:
+        jobs.put((lambda *_: notices.process(), ("notices",)))
+    return {"new": new}
+
+
+@app.get("/api/lms/notices")
+def lms_notices_get():
+    from . import notices
+
+    return {"items": notices.recent()}
 
 
 @app.get("/api/schedule")

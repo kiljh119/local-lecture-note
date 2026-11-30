@@ -1,7 +1,7 @@
 """메인 창: 왼쪽 사이드바(추가·검색·메뉴·강의 목록·범위 도구) + 오른쪽 화면."""
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QGridLayout, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton, QSpinBox,
                                QStackedWidget, QSystemTrayIcon, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -25,8 +25,13 @@ class AddDialog(QDialog):
         f.setContentsMargins(22, 20, 22, 18)
         self.url = QLineEdit()
         if mode == "link":
-            self.url.setPlaceholderText("https://www.youtube.com/watch?v=…  또는  고려대 LMS 강의 링크")
+            self.url.setPlaceholderText("유튜브 링크  또는  LMS 강의 페이지 주소")
             f.addRow("링크", self.url)
+            f.addRow("", label("넣을 수 있는 주소\n"
+                               "· 유튜브: youtube.com/watch?v=…, youtu.be/…\n"
+                               "· LMS: 강의 영상이 나오는 페이지의 주소창 주소 그대로\n"
+                               "   (예: mylms.korea.ac.kr/courses/12345/modules/items/67890)\n"
+                               "   → 로그인된 크롬 확장이 대신 열어서 영상을 찾아요 (크롬이 켜져 있어야 해요)", "Faint", wrap=True))
         else:
             f.addRow("파일", label(path.split("\\")[-1].split("/")[-1], "Muted"))
         self.title = QLineEdit()
@@ -155,12 +160,13 @@ class MainWindow(QMainWindow):
         v.addWidget(self.tree, 1)
 
         v.addWidget(label("체크한 강의로", "Eyebrow"))
-        rg = QHBoxLayout()
+        rg = QGridLayout()
         rg.setSpacing(4)
-        for ic, text, fn in (("chat", "질문", self.range_ask), ("compass", "정리", self.range_overview), ("pen", "시험지", self.range_exam)):
+        for k, (ic, text, fn) in enumerate((("chat", "질문", self.range_ask), ("compass", "정리", self.range_overview),
+                                            ("pen", "시험지", self.range_exam), ("link", "외부 AI", self.range_external))):
             b = IconButton(text, ic)
             b.clicked.connect(fn)
-            rg.addWidget(b, 1)
+            rg.addWidget(b, k // 2, k % 2)
         v.addLayout(rg)
 
         def ref():
@@ -330,6 +336,13 @@ class MainWindow(QMainWindow):
         if ids:
             self.current = None
             self.show_page(RangeOverviewPage(self, ids))
+
+    def range_external(self):
+        from .pages import ExternalAskDialog
+
+        ids = self.checked_done()
+        if ids:
+            ExternalAskDialog(self, ids).exec()
 
     def range_exam(self):
         from .pages import ExamDialog

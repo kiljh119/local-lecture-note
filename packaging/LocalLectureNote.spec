@@ -13,7 +13,7 @@ datas = [
     (str(ROOT / "packaging" / "app.ico"), "."),
 ]
 binaries = []
-hiddenimports = ["app.runtime", "app.notes", "app.paper", "app.handstyle", "app.mathrender", "desktop.handstyle_panel", "app.review", "app.course", "app.rag",
+hiddenimports = ["app.runtime", "app.notes", "app.paper", "app.handstyle", "app.mathrender", "app.export", "app.notices", "desktop.handstyle_panel", "app.review", "app.course", "app.rag",
                  "desktop", "desktop.mainwindow", "desktop.lecture", "desktop.pages", "desktop.mindmap", "desktop.widgets",
                  "desktop.backend", "desktop.theme", "PySide6.QtPdf", "PySide6.QtPdfWidgets", "PySide6.QtMultimedia",
                  "PySide6.QtMultimediaWidgets", "PySide6.QtSvg", "PySide6.QtNetwork"]

@@ -117,7 +117,40 @@ async function fetchTodos() {
   });
   api("/api/schedule", "POST", { school: "고려대학교", courses: courses.map((c) => ({ id: c.id, name: cname[c.id] })), items });
   chrome.storage.local.set({ lastSync: Date.now() });
+  syncNotices(courses, cname).catch(() => {});  // 받은 메시지·공지는 뒤에서 (일정 표시를 늦추지 않게)
   return { courses, items };
+}
+
+// 받은 메시지·과목 공지 → 로컬 앱 (앱이 한 줄 요약 + 글 속 날짜를 일정에). 30분에 한 번
+const htmlText = (h) => new DOMParser().parseFromString(h || "", "text/html").body.textContent.replace(/\s+\n/g, "\n").trim();
+async function syncNotices(courses, cname) {
+  const { lastNotices = 0 } = await chrome.storage.local.get("lastNotices");
+  if (Date.now() - lastNotices < 30 * 60e3) return;
+  await chrome.storage.local.set({ lastNotices: Date.now() });
+  const since = new Date(Date.now() - 60 * 864e5).toISOString();
+  const out = [];
+  try {
+    const codes = courses.map((c) => `context_codes[]=course_${c.id}`).join("&");
+    const ann = await canvas(`/api/v1/announcements?${codes}&start_date=${since}&per_page=50`, 2);
+    for (const a of ann) {
+      const cid = +(a.context_code || "").replace("course_", "");
+      out.push({ id: `ann:${a.id}`, kind: "announcement", course: cname[cid] || "", title: a.title || "",
+        body: htmlText(a.message).slice(0, 4000), date: Date.parse(a.posted_at || a.created_at) / 1000, url: a.html_url || null });
+    }
+  } catch {}
+  try {
+    const convs = await canvas(`/api/v1/conversations?scope=inbox&per_page=30`, 1);
+    for (const c of convs.filter((c) => Date.parse(c.last_message_at) > Date.now() - 60 * 864e5).slice(0, 25)) {
+      let body = c.last_message || "";
+      try {  // 미리보기 말고 전체 내용 (읽음 표시는 바꾸지 않아요)
+        const full = await canvas(`/api/v1/conversations/${c.id}?auto_mark_as_read=false`);
+        body = (full.messages || []).map((m) => m.body).reverse().join("\n---\n") || body;
+      } catch {}
+      out.push({ id: `msg:${c.id}:${c.message_count || 0}`, kind: "message", course: c.context_name || "", title: c.subject || "(제목 없음)",
+        body: body.slice(0, 4000), date: Date.parse(c.last_message_at) / 1000, url: `${LMS}/conversations#filter=type=inbox` });
+    }
+  } catch {}
+  if (out.length) api("/api/lms/notices", "POST", { items: out });
 }
 const typeName = { assignment: "과제", quiz: "퀴즈", discussion_topic: "토론", calendar_event: "일정", wiki_page: "페이지", planner_note: "메모" };
 function dueTag(it) {
@@ -164,7 +197,7 @@ async function renderNow(box) {
   const L = r?.ok ? r.data.lecture : null;
   const len = fmtMin(r?.data?.duration || L?.duration);
   let sub, actions, progress = null;
-  if (!r?.ok) { sub = `<span class="warn-text">로컬 서버가 꺼져 있어요. start.bat을 실행해 주세요.</span>`; actions = ""; }
+  if (!r?.ok) { sub = `<span class="warn-text">로컬 강의노트 프로그램이 꺼져 있어요. 바탕화면에서 켜 주세요.</span>`; actions = ""; }
   else if (!L) { sub = [len, "이 컴퓨터에서 받아써요"].filter(Boolean).join(" · "); actions = `<button class="primary" data-act="start">${ic("pen")}전사</button>${cur.kind === "youtube" ? `<button data-act="record">${ic("play")}재생하며 받아쓰기</button>` : ""}`; }
   else if (L.status === "완료") { sub = `전사 완료 · ${new Date(L.created * 1000).toLocaleDateString("ko-KR")}`; actions = `<button class="primary" data-act="open">결과 보기</button><button data-act="restart">${ic("refresh")}다시</button>`; }
   else if (L.status === "실패") { sub = `<span class="warn-text">전사하지 못했어요: ${esc((L.error || "").slice(0, 80))}</span>`; actions = `<button class="primary" data-act="restart">다시 시도</button>${cur.kind === "youtube" ? `<button data-act="record">재생하며 받아쓰기</button>` : ""}`; }
@@ -193,17 +226,40 @@ async function renderNow(box) {
 }
 
 // ---------- 홈 ----------
+// ---------- 자동 재생 상태 ----------
+const fmtClock = (s) => { s = Math.floor(s || 0); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+async function drawAutoplay() {
+  const box = $("#ap");
+  if (!box) return;
+  const { autoplay: ap } = await chrome.storage.local.get("autoplay");
+  if (!ap) { box.innerHTML = ""; return; }
+  const it = ap.items[Math.min(ap.i, ap.items.length - 1)];
+  const pct = ap.dur ? Math.min(100, Math.round((ap.t / ap.dur) * 100)) : null;
+  box.innerHTML = `<div class="card"><div class="now"><div class="badge-ic">${ic("play")}</div><div class="grow">
+    <div class="eyebrow">${ap.done ? "자동 재생 끝" : `자동 재생 중 · ${ap.i + 1}/${ap.items.length}`}</div>
+    <div class="title wrap">${esc(ap.done ? `${ap.items.length}개 강의를 모두 재생했어요` : it.title)}</div>
+    ${!ap.done ? `<div class="muted">${ap.dur ? `${fmtClock(ap.t)} / ${fmtClock(ap.dur)}` : "플레이어 여는 중…"}</div>
+      <div class="progress"><i style="width:${pct ?? 0}%"></i></div>` : ""}
+    <div class="actions">${ap.done ? `<button id="apx">닫기</button>` : `<button id="aptab">${ic("play")}재생 탭 보기</button><button id="apn">다음 강의</button><button id="apx">멈춤</button>`}</div>
+  </div></div></div>`;
+  $("#apx").onclick = () => send({ type: "autoplayStop" });
+  if ($("#apn")) $("#apn").onclick = () => send({ type: "autoplaySkip" });
+  if ($("#aptab")) $("#aptab").onclick = () => chrome.tabs.update(ap.tabId, { active: true }).catch(() => {});
+}
+chrome.storage.onChanged.addListener((ch, area) => { if (area === "local" && "autoplay" in ch) drawAutoplay(); });
+
 async function renderHome() {
-  $("#main").innerHTML = `<div id="now"><div class="card wash"><span class="spin"></span></div></div>
+  $("#main").innerHTML = `<div id="ap"></div><div id="now"><div class="card wash"><span class="spin"></span></div></div>
     <h2>다가오는 마감</h2><div id="due"><div class="card wash"><span class="spin"></span> LMS에서 불러오는 중</div></div>
     <h2>강의 도구</h2><div class="card">
-      <div class="tool" data-go="courses">${ic("layers")}<div class="grow"><div class="t">녹화 강의 일괄 받아쓰기</div><div class="muted">과목을 골라 여러 강의를 한 번에 보내요</div></div></div>
+      <div class="tool" data-go="courses">${ic("layers")}<div class="grow"><div class="t">녹화 강의 일괄 받아쓰기 · 자동 재생</div><div class="muted">과목을 골라 여러 강의를 한 번에 보내거나 순서대로 재생해요</div></div></div>
       <div class="tool" data-app="/#review">${ic("repeat")}<div class="grow"><div class="t">오늘 복습 <span class="tag" id="due-n" hidden></span></div><div class="muted">헷갈린 개념과 틀린 문제부터 간격 반복</div></div></div>
       <div class="tool" data-app="/">${ic("book")}<div class="grow"><div class="t">강의노트 열기</div><div class="muted">요약 · 개념 · 퀴즈 · 마인드맵 · 시험지</div></div></div>
     </div>
     <form class="search" id="sf"><input id="sq" placeholder="전 과목 강의 내용 검색 (예: 시험 범위)"><button>${ic("search")}</button></form>
     <h2>최근 강의</h2><div id="recent" class="card"><span class="spin"></span></div>`;
   renderNow($("#now"));
+  drawAutoplay();
   document.querySelectorAll("[data-go]").forEach((el) => (el.onclick = () => document.querySelector(`.tabbar [data-tab="${el.dataset.go}"]`).click()));
   document.querySelectorAll("[data-app]").forEach((el) => (el.onclick = () => openInApp(el.dataset.app)));
   $("#sf").onsubmit = (e) => { e.preventDefault(); const q = $("#sq").value.trim(); if (q) openInApp(`/?q=${encodeURIComponent(q)}`); };
@@ -275,8 +331,9 @@ async function renderCourse(id, name) {
   }
   const mods = [...new Set(files.map((f) => f.module))];
   $("#cd").innerHTML = `<div class="eyebrow">녹화 강의 ${lectures.length}</div>
-    ${lectures.length ? `<div class="card"><div class="row" style="margin-bottom:6px"><button id="lall">전체 선택</button><button class="primary" id="lgo">${ic("pen")}선택 강의 받아쓰기</button></div>
-      <div class="muted">강의 페이지를 뒤에서 하나씩 열어 영상을 찾아 이 컴퓨터로 보내요. 영상을 재생하지 않아요.</div>
+    ${lectures.length ? `<div class="card"><div class="row" style="margin-bottom:6px"><button id="lall">전체 선택</button><button class="primary" id="lgo">${ic("pen")}선택 강의 받아쓰기</button><button id="lplay">${ic("play")}자동 재생</button></div>
+      <div class="muted">받아쓰기: 강의 페이지를 뒤에서 열어 영상을 찾아 이 컴퓨터로 보내요 (재생 안 함).<br>
+      자동 재생: 체크한 순서대로 새 탭에서 하나씩 재생하고, 끝나면 다음 강의로 넘어가요. 다른 탭으로 가도 멈추지 않아요.</div>
       <div class="list">${lectures.map((l, i) => `<div class="item"><input type="checkbox" data-l="${i}"><div class="grow"><div class="title wrap">${esc(l.title)}</div>
         <div class="muted">${esc(l.module)}</div><div class="muted" id="ls${i}"></div></div><a href="${esc(l.html_url)}" target="_blank" class="muted">열기</a></div>`).join("")}</div></div>`
       : emptyCard("play", "모듈에서 녹화 강의를 찾지 못했어요", "")}
@@ -289,6 +346,20 @@ async function renderCourse(id, name) {
       : emptyCard("file", "모듈에 올라온 파일이 없어요", "")}`;
   if (lectures.length) {
     $("#lall").onclick = () => document.querySelectorAll("[data-l]").forEach((c) => (c.checked = true));
+    // 체크한 순서 기억 (자동 재생은 체크한 순서대로)
+    const order = [];
+    document.querySelectorAll("[data-l]").forEach((c) => (c.onchange = () => {
+      const i = +c.dataset.l, k = order.indexOf(i);
+      if (c.checked && k < 0) order.push(i);
+      if (!c.checked && k >= 0) order.splice(k, 1);
+    }));
+    $("#lplay").onclick = async () => {
+      const checked = [...document.querySelectorAll("[data-l]:checked")].map((c) => +c.dataset.l);
+      const pick = [...order.filter((i) => checked.includes(i)), ...checked.filter((i) => !order.includes(i))];
+      if (!pick.length) return alert("재생할 강의를 체크해 주세요");
+      await send({ type: "autoplayStart", items: pick.map((i) => ({ url: lectures[i].html_url, title: lectures[i].title })) });
+      document.querySelector('.tabbar [data-tab="home"]').click();
+    };
     $("#lgo").onclick = async () => {
       const pick = [...document.querySelectorAll("[data-l]:checked")].map((c) => +c.dataset.l);
       if (!pick.length) return;
@@ -319,13 +390,17 @@ async function renderCourse(id, name) {
 
 // ---------- 설정 ----------
 async function renderSettings() {
-  const s = await chrome.storage.sync.get({ notify: true, notifyD3: true, notifyD1: true, notify3h: true, speed: "2", language: "" });
+  const s = await chrome.storage.sync.get({ notify: true, notifyD3: true, notifyD1: true, notify3h: true, speed: "2", language: "", popup_lms: true, popup_youtube: true });
   const serverCard = (health) => health?.ok
       ? `<div class="row">${ic("check")}<div class="grow"><div class="title">연결됨</div><div class="muted">LLM: ${health.data.llm.ok ? esc(health.data.llm.configured) : "<span class='warn-text'>LLM 서버 꺼짐 — 강의노트 설정에서 확인하세요</span>"}</div></div></div>`
-      : `<div class="row">${ic("alert")}<div class="grow"><div class="title warn-text">꺼져 있어요</div><div class="muted">강의노트 폴더의 start.bat을 실행하세요.</div></div></div>`;
+      : `<div class="row">${ic("alert")}<div class="grow"><div class="title warn-text">꺼져 있어요</div><div class="muted">바탕화면의 로컬 강의노트 프로그램을 켜 주세요.</div></div></div>`;
   $("#main").innerHTML = `<h2>설정</h2>
     <div class="eyebrow">로컬 서버</div><div class="card"><div id="srv"><span class="spin"></span> 확인 중</div>
       <div class="actions"><button data-app="/#settings">${ic("settings")}LLM·받아쓰기 설정 열기</button></div></div>
+    <div class="eyebrow">영상 위 버튼</div><div class="card">
+      <label class="chk"><input type="checkbox" id="popup_lms">LMS 강의에서 오른쪽 아래 버튼 보이기</label>
+      <label class="chk"><input type="checkbox" id="popup_youtube">유튜브에서 오른쪽 아래 버튼 보이기</label>
+      <div class="muted">꺼도 이 사이드 패널에서는 지금 보는 강의를 그대로 받아쓸 수 있어요.</div></div>
     <div class="eyebrow">마감 알림</div><div class="card">
       <label class="chk"><input type="checkbox" id="notify">알림 켜기</label>
       <div class="row"><label class="chk"><input type="checkbox" id="notifyD3">3일 전</label><label class="chk"><input type="checkbox" id="notifyD1">1일 전</label><label class="chk"><input type="checkbox" id="notify3h">3시간 전</label></div>
@@ -337,7 +412,7 @@ async function renderSettings() {
       <div class="muted" style="margin-top:6px">단축키 Alt+Shift+L — 지금 탭의 강의 받아쓰기</div></div>
     <div class="eyebrow">확장 데이터</div><div class="card"><div class="muted">버튼 위치·설정·알림 기록을 지워요. 강의노트는 지우지 않아요.</div>
       <div class="actions"><button id="clear">${ic("x")}확장 데이터 지우기</button></div></div>`;
-  for (const k of ["notify", "notifyD3", "notifyD1", "notify3h"]) { $("#" + k).checked = s[k]; $("#" + k).onchange = () => chrome.storage.sync.set({ [k]: $("#" + k).checked }); }
+  for (const k of ["notify", "notifyD3", "notifyD1", "notify3h", "popup_lms", "popup_youtube"]) { $("#" + k).checked = s[k]; $("#" + k).onchange = () => chrome.storage.sync.set({ [k]: $("#" + k).checked }); }
   for (const k of ["speed", "language"]) { $("#" + k).value = s[k]; $("#" + k).onchange = () => chrome.storage.sync.set({ [k]: $("#" + k).value }); }
   api("/api/health").then((h) => $("#srv") && ($("#srv").innerHTML = serverCard(h)));
   $("#test").onclick = () => send({ type: "testNotify" });

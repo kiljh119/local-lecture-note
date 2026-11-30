@@ -204,7 +204,13 @@ def schedule():
     done = set(d.get("done", []))
     now = time.time()
     keep = []
-    for it in d.get("items", []):
+    try:  # LMS 공지·메시지에서 뽑은 날짜도 같이
+        from . import notices
+
+        extra = notices.schedule_items()
+    except Exception:  # noqa: BLE001
+        extra = []
+    for it in d.get("items", []) + extra:
         due = it.get("due_ts")
         if due and due < now - 30 * DAY:  # 마감 30일 지난 건 숨김
             continue

@@ -30,6 +30,11 @@ def source_key(url: str):
     return None
 
 
+def is_lms_page(url: str):
+    """고려대 LMS(Canvas) 강의 페이지: https://mylms.korea.ac.kr/courses/<과목>/modules/items/<항목> 등."""
+    return bool(re.match(r"https?://(?:mylms|lms)\.korea\.ac\.kr/courses/\d+", url or ""))
+
+
 def parse_commons_url(url: str):
     """https://kucom.korea.ac.kr/em/<id> 같은 링크에서 (host, content_id)."""
     m = re.search(r"https?://([^/]+)/(?:em|viewer/[^?]*?)/?([0-9a-f]{10,})", url)

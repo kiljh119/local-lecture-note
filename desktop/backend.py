@@ -253,6 +253,12 @@ def schedule():
     return review.schedule()
 
 
+def notices():
+    from app import notices as n
+
+    return n.recent()
+
+
 def schedule_done(item_id, on=True):
     from app import review
 
@@ -359,6 +365,24 @@ def ext_status():
     from app import main
 
     return main.ext_status()
+
+
+def open_chrome_extensions_step():
+    from app import runtime
+
+    return runtime.open_chrome_extensions_step()
+
+
+def copy_extension_path():
+    from app import runtime
+
+    return runtime.copy_extension_path()
+
+
+def ext_reload():
+    from app import main
+
+    return main.ext_reload()
 
 
 def open_extension_install():

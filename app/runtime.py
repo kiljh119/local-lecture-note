@@ -436,13 +436,35 @@ def chrome_exe():
     return None
 
 
-def open_extension_install():
-    """크롬 확장 페이지를 열고 확장 폴더 경로를 클립보드에 넣어요 (크롬 정책상 로드는 사용자가 눌러야 해요)."""
+def copy_text(text):
+    """클립보드에 글자 넣기 (따옴표가 있어도 안전하게)."""
+    safe = str(text).replace("'", "''")
+    subprocess.run(["powershell", "-NoProfile", "-Command", f"Set-Clipboard -Value '{safe}'"], creationflags=NO_WINDOW, timeout=10)
+
+
+def open_chrome_extensions_step():
+    """1단계: 'chrome://extensions' 주소를 복사하고 크롬을 열어요.
+    (크롬은 보안 정책상 바깥 프로그램이 chrome:// 페이지를 직접 열 수 없어서, 주소창에 붙여넣어야 해요)"""
+    copy_text("chrome://extensions")
+    chrome = chrome_exe()
+    if chrome:
+        subprocess.Popen([str(chrome)])
+    return {"ok": True, "chrome": bool(chrome)}
+
+
+def copy_extension_path():
+    """2단계: 확장 폴더 경로 복사 ('압축해제된 확장 프로그램 로드' 창에 붙여넣기)."""
     ext = extension_dir()
     if not ext:
         return {"ok": False, "error": "확장 폴더를 찾지 못했어요"}
-    subprocess.run(["powershell", "-NoProfile", "-Command", f"Set-Clipboard -Value '{ext}'"], creationflags=NO_WINDOW, timeout=10)
+    copy_text(ext)
+    return {"ok": True, "path": str(ext)}
+
+
+def open_extension_install():
+    """(예전 이름) 경로 복사 + 크롬 열기."""
+    r = copy_extension_path()
     chrome = chrome_exe()
     if chrome:
-        subprocess.Popen([str(chrome), "chrome://extensions/"])
-    return {"ok": True, "path": str(ext), "chrome": bool(chrome)}
+        subprocess.Popen([str(chrome)])
+    return r | {"chrome": bool(chrome)}

@@ -20,12 +20,14 @@ LN.mountButton = function ({ site }) {
     .dot .prog { position: absolute; inset: -4px; width: calc(100% + 8px); height: calc(100% + 8px); }
     .big { width: 20px; height: 20px; }
     .row { display: none; background: #ffffff; border: 1px solid #e8e8ec; border-radius: 10px; padding: 7px 8px 7px 12px;
-      box-shadow: 0 8px 28px rgba(0,0,0,.14); align-items: center; gap: 8px; max-width: 460px; }
+      box-shadow: 0 8px 28px rgba(0,0,0,.14); align-items: center; gap: 8px; flex-wrap: nowrap; max-width: min(620px, calc(100vw - 90px)); }
     .wrap:hover .row, .wrap.pinned .row { display: flex; }
     .info { display: flex; flex-direction: column; min-width: 0; }
-    .t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; letter-spacing: -.01em; }
-    .s { color: #62666e; font-size: 12px; }
-    button, select { font: inherit; font-size: 12.5px; border: 1px solid #dcdce1; background: #fff; border-radius: 7px; padding: 4px 9px; cursor: pointer; color: #16171a; }
+    .t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; letter-spacing: -.01em; }
+    .s { color: #62666e; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
+    #btns { display: flex; gap: 6px; flex: none; }
+    select { flex: none; }
+    button, select { font: inherit; font-size: 12.5px; border: 1px solid #dcdce1; background: #fff; border-radius: 7px; padding: 4px 9px; cursor: pointer; color: #16171a; white-space: nowrap; }
     button:hover { background: #eeeef1; }
     button.p { background: #5e61d8; border-color: #5e61d8; color: #fff; font-weight: 600; }
     button.p:hover { background: #4d50c8; }
@@ -46,6 +48,12 @@ LN.mountButton = function ({ site }) {
       <span id="btns"></span></div></div>`;
   document.documentElement.appendChild(host);
   const w = root.getElementById("w"), dot = root.getElementById("dot");
+  // 사이트별로 띄울지 말지 (확장 사이드 패널 → 설정)
+  const showKey = "popup_" + site;
+  let allowed = true, wanted = true;
+  const applyShow = () => { host.style.display = allowed && wanted ? "" : "none"; };
+  chrome.storage.sync.get({ [showKey]: true }, (r) => { allowed = r[showKey]; applyShow(); });
+  chrome.storage.onChanged.addListener((ch) => { if (showKey in ch) { allowed = ch[showKey].newValue !== false; applyShow(); } });
 
   // 위치 (사이트별로 기억)
   const key = "pos_" + site;
@@ -84,7 +92,7 @@ LN.mountButton = function ({ site }) {
   const api = {
     root,
     lang: () => lang.value,
-    show(on) { host.style.display = on ? "" : "none"; },
+    show(on) { wanted = !!on; applyShow(); },
     set({ title, sub, buttons = [], progress = null, icon = "book", warn = false }) {
       root.getElementById("t").textContent = title || "";
       const s = root.getElementById("s");
@@ -100,7 +108,6 @@ LN.mountButton = function ({ site }) {
         if (b.primary) el.className = "p";
         el.onclick = (e) => { e.stopPropagation(); b.onClick(el); };
         box.appendChild(el);
-        box.append(" ");
       }
     },
   };
@@ -113,27 +120,27 @@ LN.render = function (btn, info, actions) {
   const L = info.lecture;
   const len = LN.fmtMin(info.duration || L?.duration);
   if (info.serverDown) {
-    return btn.set({ title: info.title || "강의", sub: "로컬 강의노트 서버가 꺼져 있어요 (start.bat 실행)", warn: true, icon: "alert",
+    return btn.set({ title: info.title || "강의", sub: "로컬 강의노트 프로그램을 켜 주세요", warn: true, icon: "alert",
       buttons: [{ label: "다시 확인", onClick: actions.refresh }] });
   }
   if (info.recording) {
-    return btn.set({ title: info.title, sub: `녹음 중 · ${info.recording.pct}% · 다른 탭 OK · 이 탭은 닫지 마세요`, icon: "play", progress: info.recording.pct,
+    return btn.set({ title: info.title, sub: `녹음 중 ${info.recording.pct}% · 이 탭은 닫지 마세요`, icon: "play", progress: info.recording.pct,
       buttons: [{ label: "취소", onClick: actions.cancelRecord }] });
   }
   if (!L) {
-    return btn.set({ title: info.title || "강의", sub: [len, "이 컴퓨터에서 받아써요 (무료)"].filter(Boolean).join(" · "),
-      buttons: [{ label: "전사", primary: true, onClick: actions.start }, ...(actions.record ? [{ label: "재생하며 받아쓰기", onClick: actions.record }] : [])] });
+    return btn.set({ title: info.title || "강의", sub: [len, "이 컴퓨터에서 무료로"].filter(Boolean).join(" · "),
+      buttons: [{ label: "전사", primary: true, onClick: actions.start }, ...(actions.record ? [{ label: "재생 녹음", onClick: actions.record }] : [])] });
   }
   if (L.status === "완료") {
-    return btn.set({ title: L.title, sub: `전사 완료 · ${new Date(L.created * 1000).toLocaleDateString("ko-KR")}에 전사함`, icon: "check",
+    return btn.set({ title: L.title, sub: `전사 완료 · ${new Date(L.created * 1000).toLocaleDateString("ko-KR")}`, icon: "check",
       buttons: [{ label: "결과 보기", primary: true, onClick: actions.open }, { label: "다시", onClick: actions.restart }] });
   }
   if (L.status === "실패") {
     return btn.set({ title: L.title, sub: "전사하지 못했어요: " + (L.error || "").slice(0, 80), warn: true, icon: "alert",
-      buttons: [{ label: "다시 시도", primary: true, onClick: actions.restart }, ...(actions.record ? [{ label: "재생하며 받아쓰기", onClick: actions.record }] : [])] });
+      buttons: [{ label: "다시 시도", primary: true, onClick: actions.restart }, ...(actions.record ? [{ label: "재생 녹음", onClick: actions.record }] : [])] });
   }
   const waiting = L.status === "대기 중";
   return btn.set({ title: L.title, icon: "refresh", progress: L.progress ?? null,
-    sub: waiting ? "순서를 기다리는 중" : `${L.status}${L.progress != null ? ` · ${L.progress}%` : ""} · 탭을 닫아도 계속돼요`,
+    sub: waiting ? "순서를 기다리는 중" : `${L.status}${L.progress != null ? ` · ${L.progress}%` : ""}`,
     buttons: [{ label: "사이트에서 보기", onClick: actions.open }] });
 };

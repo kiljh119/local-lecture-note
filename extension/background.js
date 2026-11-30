@@ -11,7 +11,7 @@ async function callApi(path, method = "GET", body) {
     const data = await r.json().catch(() => ({}));
     return r.ok ? { ok: true, data } : { ok: false, error: data.detail || r.statusText };
   } catch {
-    return { ok: false, error: "로컬 강의노트 서버가 꺼져 있어요 (start.bat 실행)" };
+    return { ok: false, error: "로컬 강의노트 프로그램이 꺼져 있어요" };
   }
 }
 
@@ -97,6 +97,88 @@ async function bulkOne({ url, title, course }) {
     chrome.tabs.remove(tab.id).catch(() => {});
   }
 }
+
+// ---- 앱에서 LMS 강의 페이지 주소로 추가한 강의: 로그인된 이 브라우저가 대신 열어 영상 ID를 찾아 알려줘요 ----
+let resolving = false;
+async function resolvePending() {
+  if (resolving) return;
+  resolving = true;
+  try {
+    const r = await callApi("/api/ext/pending");
+    if (r.ok && r.data.reload) { chrome.runtime.reload(); return; }  // 앱 업데이트 후 확장 새로 불러오기
+    for (const it of (r.ok && r.data.items) || []) {
+      const tab = await chrome.tabs.create({ url: it.url, active: false });
+      try {
+        const item = await new Promise((res, rej) => {
+          waiters[tab.id] = res;
+          setTimeout(() => rej(new Error("LMS 페이지에서 강의 영상을 찾지 못했어요 (30초). LMS에 로그인돼 있는지, 영상이 있는 강의 페이지인지 확인해 주세요.")), 30000);
+        });
+        await callApi(`/api/lectures/${it.lid}/resolve`, "POST", { content_id: item.contentId, title: (item.title || "").split(":")[0].trim() });
+      } catch (e) {
+        await callApi(`/api/lectures/${it.lid}/resolve`, "POST", { error: e.message });
+      } finally {
+        delete waiters[tab.id];
+        chrome.tabs.remove(tab.id).catch(() => {});
+      }
+    }
+  } finally {
+    resolving = false;
+  }
+}
+chrome.alarms.create("pending", { periodInMinutes: 0.5 });
+chrome.alarms.onAlarm.addListener((a) => a.name === "pending" && resolvePending());
+resolvePending();
+
+// ---- 자동 재생: 고른 강의를 순서대로 한 탭에서 재생 (player.js가 끝났다고 알려주면 다음으로) ----
+// 상태는 chrome.storage.local.autoplay = { tabId, items:[{url,title}], i, t, dur, startedAt, done }
+async function apGet() { return (await chrome.storage.local.get("autoplay")).autoplay || null; }
+async function apSet(v) { await chrome.storage.local.set({ autoplay: v }); }
+async function apGo(ap) {
+  const it = ap.items[ap.i];
+  ap.t = 0; ap.dur = 0; ap.itemStarted = Date.now();
+  await apSet(ap);
+  await chrome.tabs.update(ap.tabId, { url: it.url });
+}
+async function apStart(items) {
+  const tab = await chrome.tabs.create({ url: items[0].url, active: true });
+  await apSet({ tabId: tab.id, items, i: 0, t: 0, dur: 0, startedAt: Date.now(), itemStarted: Date.now() });
+}
+async function apNext(reason) {
+  const ap = await apGet();
+  if (!ap || ap.done) return;
+  ap.i += 1;
+  if (ap.i >= ap.items.length) {
+    ap.done = true;
+    await apSet(ap);
+    notify("autoplay", "자동 재생 끝", `${ap.items.length}개 강의를 모두 재생했어요.`);
+    return;
+  }
+  await apGo(ap);
+}
+async function apStop() { await chrome.storage.local.remove("autoplay"); }
+chrome.tabs.onRemoved.addListener(async (id) => { const ap = await apGet(); if (ap?.tabId === id) apStop(); });
+// 영상이 20분 넘게 진행이 없으면(플레이어를 못 찾는 등) 다음 강의로
+chrome.alarms.create("autoplayWatch", { periodInMinutes: 1 });
+chrome.alarms.onAlarm.addListener(async (a) => {
+  if (a.name !== "autoplayWatch") return;
+  const ap = await apGet();
+  if (!ap || ap.done) return;
+  const last = Math.max(ap.itemStarted || 0, ap.lastTick || 0);
+  if (Date.now() - last > 20 * 60 * 1000) apNext("stalled");
+});
+chrome.runtime.onMessage.addListener((m, sender, reply) => {
+  const tabId = sender.tab?.id;
+  switch (m.type) {
+    case "autoplayStart": apStart(m.items).then(() => reply({ ok: true })); return true;
+    case "autoplayStop": apStop().then(() => reply({ ok: true })); return true;
+    case "autoplaySkip": apNext("skip").then(() => reply({ ok: true })); return true;
+    case "autoplayQuery": apGet().then((ap) => reply({ active: !!ap && !ap.done && ap.tabId === tabId })); return true;
+    case "autoplayEnded": apGet().then((ap) => { if (ap?.tabId === tabId) apNext("ended"); }); break;
+    case "autoplayProgress":
+      apGet().then((ap) => { if (ap?.tabId === tabId) apSet({ ...ap, t: m.t, dur: m.dur, lastTick: Date.now() }); });
+      break;
+  }
+});
 
 // ---- 마감 알림 (D-3, D-1, 3시간 전) ----
 function notify(id, title, message) {

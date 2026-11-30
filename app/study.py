@@ -139,9 +139,15 @@ def make_summary(lid):
 # ---------- 3. 핵심 개념 ----------
 def make_concepts(lid):
     sections = store.read(lid, "sections") or make_sections(lid)
-    prompt = ("아래 강의 섹션 요약에서 핵심 개념/용어를 8~15개 뽑아 정의하세요. 정의는 강의 내용 기준으로 1~3문장.\n"
-              "중요도(1~3, 3이 가장 중요)와 처음 등장한 시간도 적으세요. 반드시 [ ]로 감싼 배열로.\n"
-              '형식: [{"term":"...","definition":"...","importance":3,"time":"mm:ss"}]\n\n' + _sections_text(sections))
+    prompt = ("아래 강의 섹션 요약에서 핵심 개념/용어를 10~20개 뽑으세요. 반드시 [ ]로 감싼 배열로.\n"
+              "- term: '한국어 (English)' 꼴 (영어 용어가 있으면)\n"
+              "- definition: 강의에서 설명한 방식대로 1~3문장\n"
+              "- general: 교과서·사전식 일반 정의 1문장\n"
+              "- aliases: 다른 이름·약어 (없으면 빈 배열)\n"
+              "- related: 이 목록 안의 다른 term 중 이 개념에 포함되거나 밀접한 것 0~4개 (term 그대로)\n"
+              "- importance: 1~3 (3이 가장 중요), time: 처음 나온 시간 mm:ss\n"
+              '형식: [{"term":"...","definition":"...","general":"...","aliases":["..."],"related":["..."],"importance":3,"time":"mm:ss"}]\n\n'
+              + _sections_text(sections))
     res = []
     for _ in range(2):  # 비어 있으면 한 번 더 (빈 결과는 저장하지 않아요)
         res = [c for c in llm.as_list(llm.ask_json(SYS, prompt, max_tokens=3000), "concepts", "terms") if c.get("term")]
@@ -153,6 +159,9 @@ def make_concepts(lid):
         {
             "term": str(c.get("term", "")).strip(),
             "definition": str(c.get("definition", "")).strip(),
+            "general": str(c.get("general") or "").strip(),
+            "aliases": [str(a).strip() for a in (c.get("aliases") or []) if str(a).strip()][:4],
+            "related": [str(a).strip() for a in (c.get("related") or []) if str(a).strip()][:4],
             "importance": int(c.get("importance", 2) or 2),
             "time": parse_time(c.get("time", 0)),
         }
@@ -161,6 +170,29 @@ def make_concepts(lid):
     ]
     store.write(lid, "concepts", concepts)
     return concepts
+
+
+def _keywords(concept):
+    """'운영체제 (Operating System)' → ['운영체제', 'operating system', 별칭…] (2글자 이상)."""
+    t = concept.get("term", "")
+    words = [re.sub(r"\(.*?\)", "", t).strip()] + re.findall(r"\(([^)]+)\)", t) + list(concept.get("aliases") or [])
+    return [w.lower() for w in words if len(w.strip()) >= 2]
+
+
+def concept_quotes(segs, concept, n=4):
+    """'강의에서 한 말': 받아쓰기에서 이 개념이 나온 줄들 (시간, 글). AI 없이 바로 찾아요."""
+    keys = _keywords(concept)
+    out, last = [], -999
+    for s in segs:
+        txt = s.get("orig") or s.get("text") or ""
+        low = txt.lower()
+        if any(k in low for k in keys) and s["start"] - last > 20:  # 너무 붙은 줄은 하나만
+            out.append((s["start"], txt.strip()))
+            last = s["start"]
+    if len(out) > n:  # 강의 전체에 고르게
+        step = len(out) / n
+        out = [out[int(i * step)] for i in range(n)]
+    return out
 
 
 # ---------- 4. 퀴즈 ----------

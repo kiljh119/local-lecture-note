@@ -169,7 +169,8 @@ class ReviewPage(QWidget):
 # ---------- 일정·과제 ----------
 class SchedulePage(Scroll):
     nav_key = "schedule"
-    TYPE = {"assignment": "과제", "quiz": "퀴즈", "discussion_topic": "토론", "calendar_event": "일정", "wiki_page": "페이지"}
+    TYPE = {"assignment": "과제", "quiz": "퀴즈", "discussion_topic": "토론", "calendar_event": "일정", "wiki_page": "페이지",
+            "notice": "공지에서 찾은 일정"}
 
     def __init__(self, win):
         super().__init__(max_width=860)
@@ -213,6 +214,8 @@ class SchedulePage(Scroll):
                 left.addWidget(label(it["title"], "H3", wrap=True))
                 due = time.strftime("%m/%d (%a) %H:%M", time.localtime(it["due_ts"])) if it.get("due_ts") else ""
                 left.addWidget(label(f"{self.TYPE.get(it.get('type'), '항목')} · {it.get('course', '')}{' · ' + due if due else ''}", "Faint"))
+                if it.get("note"):
+                    left.addWidget(label(it["note"], "Muted", wrap=True))
                 right = [self._badge(it)]
                 if it.get("url"):
                     o = IconButton("LMS", "link", "Ghost")
@@ -225,6 +228,28 @@ class SchedulePage(Scroll):
                 h.addLayout(left, 1)
                 for w in right:
                     h.addWidget(w)
+                card.add(h)
+            self.add(card)
+        # LMS 받은 메시지·공지 한 줄 요약
+        ns = [n for n in be.notices() if n.get("summary") or n.get("title")][:15]
+        if ns:
+            self.add(row(label("공지·메시지 요약", "H2"), label("LMS 받은 메시지·과목 공지 · 날짜는 위 일정에 들어가요", "Faint"), "stretch"))
+            card = Card()
+            for k, n in enumerate(ns):
+                if k:
+                    card.add(hline())
+                left = QVBoxLayout()
+                left.setSpacing(1)
+                left.addWidget(label(n.get("summary") or n.get("title", ""), "H3" if n.get("summary") else "Muted", wrap=True))
+                when = time.strftime("%m/%d", time.localtime(n["date"])) if n.get("date") else ""
+                kind = "메시지" if n.get("kind") == "message" else "공지"
+                left.addWidget(label(f"{kind} · {n.get('course', '')} · {when} · {n.get('title', '')}" + ("" if n.get("done") else " · 정리 중"), "Faint", wrap=True))
+                h = QHBoxLayout()
+                h.addLayout(left, 1)
+                if n.get("url"):
+                    o = IconButton("LMS", "link", "Ghost")
+                    o.clicked.connect(lambda _=False, u=n["url"]: QDesktopServices.openUrl(QUrl(u)))
+                    h.addWidget(o)
                 card.add(h)
             self.add(card)
         self.end()
@@ -725,25 +750,39 @@ class ExtensionPage(Scroll):
             c.add(row(label("아직 연결된 확장이 없어요", "Muted"), "stretch"))
             c.add(label("확장을 설치하고 크롬을 켜 두면 몇 초 안에 '연결됨'으로 바뀌어요.", "Faint", wrap=True))
         c.add(row(label("확장 폴더"), label(st.get("dir") or "찾지 못함", "Muted", select=True), "stretch"))
-        op = IconButton("크롬 확장 페이지 열기 + 경로 복사", "link", "Primary")
-        msg = label("", "Muted")
+        msg = label("", "Muted", wrap=True)
+        op = IconButton("① 크롬 열고 주소 복사", "link", "Primary")
 
-        def open_ext():
-            r = be.open_extension_install()
-            msg.setText(("크롬을 열고 경로를 복사했어요" if r.get("chrome") else "경로를 복사했어요 (크롬을 찾지 못했어요)") if r.get("ok") else r.get("error", ""))
-        op.clicked.connect(open_ext)
+        def step1():
+            r = be.open_chrome_extensions_step()
+            msg.setText("크롬을 열고 'chrome://extensions'를 복사했어요 → 크롬 주소창에서 Ctrl+L, Ctrl+V, Enter"
+                        if r.get("chrome") else "'chrome://extensions'를 복사했어요 (크롬을 찾지 못했어요 — 크롬을 직접 열어 주소창에 붙여넣으세요)")
+        op.clicked.connect(step1)
+        cp = IconButton("② 확장 폴더 경로 복사", "copy")
+
+        def step2():
+            r = be.copy_extension_path()
+            msg.setText("폴더 경로를 복사했어요 → '압축해제된 확장 프로그램 로드' 창의 주소칸에 Ctrl+V, Enter, '폴더 선택'"
+                        if r.get("ok") else r.get("error", ""))
+        cp.clicked.connect(step2)
         fd = IconButton("폴더 열기", "folder")
         fd.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(st.get("dir") or "")))
         rf = IconButton("새로고침", "refresh")
         rf.clicked.connect(self.draw)
-        c.add(row(op, fd, rf, "stretch"))
+        c.add(row(op, cp, fd, rf, "stretch"))
+        if st["connected"]:
+            ud = IconButton("확장 업데이트 적용", "refresh")
+            ud.setToolTip("새 버전을 설치한 뒤 눌러요. 크롬의 확장이 30초 안에 스스로 다시 불러와져요.")
+            ud.clicked.connect(lambda: (be.ext_reload(), msg.setText("30초 안에 크롬의 확장이 새 버전으로 다시 불러와져요. 열려 있는 LMS·유튜브 탭은 새로고침하세요.")))
+            c.add(row(ud, label("새 버전 설치 후 chrome://extensions에서 새로고침하는 대신", "Faint"), "stretch"))
         c.add(msg)
         self.add(c)
         self.add(label("설치하기 (처음 한 번, 1분)", "H2"))
         c = Card()
-        for i, t in enumerate(["위의 '크롬 확장 페이지 열기'를 눌러요. 크롬 확장 페이지가 열리고 폴더 경로가 복사돼요.",
+        for i, t in enumerate(["'① 크롬 열고 주소 복사'를 눌러요 → 크롬 주소창에 Ctrl+L, Ctrl+V, Enter 하면 확장 페이지가 열려요. "
+                               "(크롬 보안 정책상 프로그램이 이 페이지를 직접 열 수 없어요)",
                                "크롬 오른쪽 위 '개발자 모드'를 켜요.",
-                               "왼쪽 위 '압축해제된 확장 프로그램 로드' → 폴더 선택 창 주소창에 Ctrl+V → Enter → '폴더 선택'.",
+                               "'② 확장 폴더 경로 복사'를 누르고, 크롬 왼쪽 위 '압축해제된 확장 프로그램 로드' → 폴더 선택 창 주소칸에 Ctrl+V → Enter → '폴더 선택'.",
                                "크롬 툴바 퍼즐 아이콘에서 '로컬 강의노트'를 고정하면, 아이콘을 눌러 사이드 패널을 열 수 있어요.",
                                "이미 열어 둔 LMS 탭이 있으면 한 번 새로고침해요."], 1):
             c.add(row(label(str(i), "TagAccent"), label(t, wrap=True), stretch_last=False))
@@ -761,3 +800,55 @@ class ExtensionPage(Scroll):
             c.add(row(label(k, "H3"), label(t, "Muted", wrap=True), stretch_last=False))
         self.add(c)
         self.end()
+
+
+class ExternalAskDialog(QDialog):
+    """고른 강의 내용을 ChatGPT·Claude 등에 바로 옮겨서 묻기 (글은 클립보드에 복사돼요)."""
+
+    def __init__(self, parent, ids):
+        super().__init__(parent)
+        from app import export
+
+        self.ids, self.export = ids, export
+        self.setWindowTitle("다른 AI에게 묻기")
+        self.setMinimumWidth(520)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(22, 20, 22, 18)
+        v.setSpacing(10)
+        v.addWidget(label(f"강의 {len(ids)}개의 내용을 정리해서 ChatGPT·Claude 같은 AI로 옮겨요.", "Muted", wrap=True))
+        self.site = QComboBox()
+        for k, (name, *_ ) in export.SITES.items():
+            self.site.addItem(name, k)
+        self.level = QComboBox()
+        for k, t in export.LEVELS.items():
+            self.level.addItem(t, k)
+        self.q = QLineEdit()
+        self.q.setPlaceholderText("물어볼 것 (비우면: 시험 대비 핵심 정리)")
+        for name, w in (("AI", self.site), ("넣을 내용", self.level), ("질문", self.q)):
+            v.addLayout(row(label(name, "Muted"), w, spacing=10))
+        self.size = label("", "Faint")
+        v.addWidget(self.size)
+        self.level.currentIndexChanged.connect(self._measure)
+        self._measure()
+        go = IconButton("복사하고 열기", "link", "Primary")
+        go.clicked.connect(self.go)
+        cp = IconButton("복사만", "copy")
+        cp.clicked.connect(lambda: (QApplication.clipboard().setText(self._text()), self.size.setText("복사했어요 — 원하는 AI 대화창에 Ctrl+V")))
+        v.addLayout(row("stretch", cp, go))
+
+    def _text(self):
+        return self.export.build(self.ids, self.level.currentData(), self.q.text())
+
+    def _measure(self):
+        n = len(self._text())
+        self.size.setText(f"약 {n:,}자" + (" — 길어서 AI에 따라 나눠 붙여야 할 수 있어요" if n > 30000 else ""))
+
+    def go(self):
+        text = self._text()
+        QApplication.clipboard().setText(text)
+        url, filled = self.export.open_url(self.site.currentData(), text)
+        QDesktopServices.openUrl(QUrl(url))
+        name = self.site.currentText()
+        QMessageBox.information(self, "열었어요", f"{name}에 질문을 미리 채웠어요. 보내기만 누르세요." if filled else
+                                f"내용을 복사했어요. {name} 대화창을 누르고 Ctrl+V → 보내기.")
+        self.accept()

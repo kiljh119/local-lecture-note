@@ -89,8 +89,11 @@ class HandStylePanel(QWidget):
 
     def _render(self):
         def done(png):
-            pm = QPixmap()
-            pm.loadFromData(png)
-            w = self.preview.minimumWidth()
-            self.preview.setPixmap(pm.scaledToWidth(w, Qt.SmoothTransformation))
+            try:  # 그새 화면을 옮겨 미리보기가 사라졌으면 그만
+                pm = QPixmap()
+                pm.loadFromData(png)
+                w = self.preview.minimumWidth()
+                self.preview.setPixmap(pm.scaledToWidth(w, Qt.SmoothTransformation))
+            except RuntimeError:
+                pass
         be.run(be.handstyle_preview, on_done=done)
