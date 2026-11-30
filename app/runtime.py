@@ -323,25 +323,61 @@ def install_whisper(model_name):
         _set(name, status="실패", error=(str(e) or type(e).__name__)[:300])
 
 
+def _installed(k, opts):
+    """이미 받아 둔 구성요소면 True (다시 시도할 때 성공한 건 또 받지 않게)."""
+    s = load_state()
+    if k == "engine":
+        return bool(engine_path() and s.get("engine"))
+    if k == "model":
+        m = s.get("model") or {}
+        if not m.get("path") or not Path(m["path"]).exists():
+            return False
+        want = opts.get("existing_model") or str(MODELS / MODEL_CHOICES.get(opts.get("model_choice", "e4b"), {}).get("file", ""))
+        return Path(m["path"]) == Path(want)
+    if k == "cuda":
+        return bool(s.get("cuda")) and any(CUDA.glob("cudnn*.dll")) and any(CUDA.glob("cublas*.dll"))
+    if k == "whisper":
+        return s.get("whisper") == opts.get("whisper_model", "small") and any(HF.glob(f"*{s.get('whisper')}*"))
+    return False
+
+
+_setup_running = threading.Lock()
+
+
 def run_setup(opts):
-    """설치 마법사에서 고른 구성요소를 순서대로 준비해요 (백그라운드)."""
+    """설치 마법사에서 고른 구성요소를 순서대로 준비해요 (백그라운드).
+    이미 받은 건 건너뛰고, 진행 중에 또 누르면 무시해요 (같은 파일을 두 번 받지 않게)."""
+    if not _setup_running.acquire(blocking=False):
+        return {"started": False, "reason": "이미 준비하는 중이에요"}
+
     def go():
-        for k in ("engine", "model", "cuda", "whisper"):
-            if opts.get(k):
-                _set(k, status="대기", done=0, total=0, error=None)
-        if opts.get("engine"):
-            install_engine(opts.get("engine_kind", "vulkan"))
-        if opts.get("model"):
-            install_model(opts.get("model_choice", "e4b"), opts.get("existing_model"))
-        if opts.get("cuda"):
-            install_cuda()
-        if opts.get("whisper"):
-            install_whisper(opts.get("whisper_model", "small"))
-        if jobs.get("engine", {}).get("status") != "실패" and jobs.get("model", {}).get("status") != "실패":
-            restart_llm()
-        save_state(setup_done=all(j["status"] == "완료" for j in jobs.values()))
+        try:
+            todo = []
+            for k in ("engine", "model", "cuda", "whisper"):
+                if not opts.get(k):
+                    continue
+                if _installed(k, opts):
+                    _set(k, status="완료", error=None, done=1, total=1)
+                else:
+                    _set(k, status="대기", done=0, total=0, error=None)
+                    todo.append(k)
+            if "engine" in todo:
+                install_engine(opts.get("engine_kind", "vulkan"))
+            if "model" in todo:
+                install_model(opts.get("model_choice", "e4b"), opts.get("existing_model"))
+            if "cuda" in todo:
+                install_cuda()
+            if "whisper" in todo:
+                install_whisper(opts.get("whisper_model", "small"))
+            if jobs.get("engine", {}).get("status") != "실패" and jobs.get("model", {}).get("status") != "실패":
+                if {"engine", "model"} & set(todo) or not llm_alive():
+                    restart_llm()
+            save_state(setup_done=all(j["status"] == "완료" for j in jobs.values()))
+        finally:
+            _setup_running.release()
 
     threading.Thread(target=go, daemon=True).start()
+    return {"started": True}
 
 
 def ready():
@@ -369,10 +405,39 @@ def llm_alive():
         return False
 
 
+_start_lock = threading.Lock()
+
+
+def _port_busy():
+    """누군가 AI 엔진 포트를 이미 쓰고 있나 (모델을 불러오는 중이라 아직 응답이 없어도)."""
+    import socket
+
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", LLM_PORT)) == 0
+
+
 def start_llm(ctx=16384):
+    """AI 엔진은 하나만: 이미 떠 있거나 켜지는 중이면 새로 띄우지 않고 기다려요."""
+    with _start_lock:
+        return _start_llm(ctx)
+
+
+def _start_llm(ctx):
     global _proc
     if llm_alive():
         return True
+    if _proc and _proc.poll() is None or _port_busy():  # 이 프로그램이나 다른 곳에서 켜는 중 → 기다리기
+        for _ in range(180):
+            if llm_alive():
+                return True
+            if not _port_busy() and not (_proc and _proc.poll() is None):
+                break  # 켜다가 꺼졌으면 새로 띄워요
+            time.sleep(1)
+        else:
+            return False
+        if llm_alive():
+            return True
     exe, s = engine_path(), load_state()
     if not exe or not s.get("model"):
         return False
@@ -416,6 +481,12 @@ def stop_llm():
 
 def restart_llm():
     stop_llm()
+    if _port_busy():  # 예전에 남아 있던 엔진(다른 실행이 띄운 것)까지 정리해야 새 모델로 바뀌어요
+        subprocess.run(["taskkill", "/F", "/IM", "llama-server.exe"], capture_output=True, creationflags=NO_WINDOW)
+        for _ in range(20):
+            if not _port_busy():
+                break
+            time.sleep(0.5)
     return start_llm()
 
 

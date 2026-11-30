@@ -53,13 +53,39 @@ class Bridge(QObject):
         return True
 
 
+_mutex = None
+
+
+def claim_single():
+    """켜지자마자 윈도우 이름 있는 잠금(뮤텍스)을 잡아요. 이미 있으면 다른 하나가 켜져 있는 것 →
+    (여러 번 연달아 눌러도 서버·AI 엔진이 하나만 뜨게. 예전엔 앞 프로그램이 다 켜지기 전이라 서로 못 알아봤어요)"""
+    global _mutex
+    if os.name != "nt":
+        return True
+    import ctypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _mutex = k32.CreateMutexW(None, False, "Local\\LocalLectureNote.single")
+    return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
+
+
 def main():
     background = "--background" in sys.argv
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setApplicationName("로컬 강의노트")
     app.setQuitOnLastWindowClosed(False)
-    if send_to_running("" if background else "show"):
+    if not claim_single():
+        # 먼저 켠 프로그램이 아직 켜지는 중일 수 있어요 → 창을 앞으로 가져오라고 몇 번 알려보고 끝
+        import time as _t
+
+        for _ in range(30):
+            if send_to_running("" if background else "show"):
+                break
+            _t.sleep(0.5)
+        log.info("이미 켜져 있어서 이 실행은 끝냄")
+        return 0
+    if send_to_running("" if background else "show"):  # 예전 버전이 켜져 있는 경우
         return 0
 
     from desktop import backend as be

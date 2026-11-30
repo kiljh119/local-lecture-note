@@ -224,8 +224,7 @@ def runtime_setup(body: SetupIn):
     config.save(llm_provider="builtin", whisper_model=body.whisper_model)
     llm._health_cache["t"] = 0
     ingest.reset_whisper()
-    runtime.run_setup(body.model_dump())
-    return {"started": True}
+    return runtime.run_setup(body.model_dump())
 
 
 @app.post("/api/runtime/llm/restart")

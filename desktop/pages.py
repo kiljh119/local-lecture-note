@@ -717,13 +717,18 @@ class SetupPage(Scroll):
 
     def start(self):
         v = self.grp.checkedButton().property("v")
-        be.run_setup(engine=True, engine_kind=self.rec["engine"], model=True, model_choice="e4b" if v.startswith("ex:") else v,
-                     existing_model=v[3:] if v.startswith("ex:") else None, cuda=self.cuda.isChecked(), whisper=True,
-                     whisper_model=self.wm.currentData())
+        r = be.run_setup(engine=True, engine_kind=self.rec["engine"], model=True, model_choice="e4b" if v.startswith("ex:") else v,
+                         existing_model=v[3:] if v.startswith("ex:") else None, cuda=self.cuda.isChecked(), whisper=True,
+                         whisper_model=self.wm.currentData())
+        if isinstance(r, dict) and r.get("started") is False:
+            self.msg.setText(r.get("reason", "이미 준비하는 중이에요"))
         self.go.setEnabled(False)
-        self.bars = {}
-        self.t = QTimer(self)
-        self.t.timeout.connect(self.poll)
+        self.go.setText("다시 시도")
+        # 진행 막대는 구성요소마다 한 번만 만들어요 (다시 눌러도 줄이 늘어나지 않게). 이미 받은 건 '완료'로 건너뛰어요
+        self.bars = getattr(self, "bars", {})
+        if not getattr(self, "t", None):
+            self.t = QTimer(self)
+            self.t.timeout.connect(self.poll)
         self.t.start(800)
 
     def poll(self):
@@ -750,7 +755,8 @@ class SetupPage(Scroll):
         self.t.stop()
         self.go.setEnabled(True)
         self.msg.setText("일부가 실패했어요. 인터넷을 확인하고 다시 눌러 주세요." if failed else "준비 끝!")
-        if not failed:
+        if not failed and not getattr(self, "_ext_done", False):
+            self._ext_done = True
             self.ext.addWidget(label("4 · 크롬 확장 (선택)", "H2"))
             b = IconButton("크롬 확장 연결 방법 보기", "link", "Primary")
             b.clicked.connect(lambda: self.win.open_nav("extension"))
