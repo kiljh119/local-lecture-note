@@ -167,6 +167,110 @@ class ReviewPage(QWidget):
 
 
 # ---------- 일정·과제 ----------
+class _NoticeRow(QWidget):
+    """공지 한 줄: 요약(굵게) + 종류·과목·날짜. 누르면 자세히."""
+
+    def __init__(self, n, on_click):
+        super().__init__()
+        self.on_click = on_click
+        self.setCursor(Qt.PointingHandCursor)
+        self.setObjectName("NoticeRow")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet(f"#NoticeRow{{border-radius:8px;}} #NoticeRow:hover{{background:{T['hover']};}}")
+        h = QHBoxLayout(self)
+        h.setContentsMargins(8, 6, 8, 6)
+        left = QVBoxLayout()
+        left.setSpacing(2)
+        title = no_emoji(n.get("summary") or n.get("title", "")).strip()
+        left.addWidget(label(title, "H3", wrap=True))
+        when = time.strftime("%m/%d", time.localtime(n["date"])) if n.get("date") else ""
+        kind = "메시지" if n.get("kind") == "message" else "공지"
+        meta = [kind, _short_course(n.get("course", "")), when]
+        if n.get("summary"):  # 요약이 따로 있을 때만 원래 제목을 덧붙여요 (같은 글 두 번 안 보이게)
+            meta.append(no_emoji(n.get("title", "")).strip())
+        if not n.get("done"):
+            meta.append("AI 정리 기다리는 중")
+        if n.get("events"):
+            meta.append(f"일정 {len(n['events'])}개")
+        m = label(" · ".join(x for x in meta if x), "Faint", wrap=True)
+        left.addWidget(m)
+        h.addLayout(left, 1)
+        h.addWidget(label("›", "Faint"))
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.on_click()
+
+
+def _short_course(c):
+    """'[261R (서울-학부)미적분학및연습I(CALCULUS WITH LAB I)-07분반]' → '미적분학및연습I'."""
+    import re
+
+    t = re.sub(r"^\[?\s*\d{3}[A-Z]?\s*\([^)]*\)\s*", "", str(c or "")).strip(" []")
+    t = re.sub(r"\([^()]*[A-Za-z][^()]*\)", "", t)  # 영어 과목명 괄호
+    t = re.sub(r"-\s*\w+분반$", "", t).strip(" -")
+    return t or str(c or "")
+
+
+class NoticeDialog(QDialog):
+    """공지·메시지 자세히: AI 요약, 중요한 내용, 찾은 일정, 원문 전체, LMS 열기."""
+
+    def __init__(self, parent, n):
+        super().__init__(parent)
+        self.setWindowTitle("공지 자세히" if n.get("kind") != "message" else "메시지 자세히")
+        self.resize(680, 640)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        sc = Scroll(margins=(26, 22, 26, 12), align="left")
+        outer.addWidget(sc, 1)
+        kind = "메시지" if n.get("kind") == "message" else "공지"
+        when = time.strftime("%Y년 %m월 %d일 %H:%M", time.localtime(n["date"])) if n.get("date") else ""
+        sc.add(label(f"{kind} · {_short_course(n.get('course', ''))}", "Eyebrow"))
+        sc.add(label(no_emoji(n.get("title", "")).strip(), "H2", wrap=True, select=True))
+        sc.add(label(" · ".join(x for x in (when, n.get("course", "")) if x), "Faint", wrap=True))
+        if n.get("summary"):
+            c = Card(flat=True)
+            c.add(label("AI 요약", "Eyebrow"))
+            c.add(label(no_emoji(n["summary"]), "H3", wrap=True, select=True))
+            for p in n.get("points") or []:
+                c.add(label("·  " + no_emoji(p), "Muted", wrap=True, select=True))
+            sc.add(c)
+        elif not n.get("done"):
+            sc.add(label("AI가 아직 정리하지 않았어요. 조금 뒤에 다시 열어 보세요.", "Muted", wrap=True))
+        if n.get("events"):
+            sc.add(label("찾은 일정 (일정·과제 달력에 들어가 있어요)", "H3"))
+            c = Card()
+            for e in n["events"]:
+                lt = time.localtime(e["due_ts"])
+                d = f"{lt.tm_mon}/{lt.tm_mday} ({'월화수목금토일'[lt.tm_wday]})" + ("" if (lt.tm_hour, lt.tm_min) == (23, 59) else f" {lt.tm_hour:02d}:{lt.tm_min:02d}")
+                c.add(row(label(d, "TagAccent"), label(no_emoji(e.get("title", "")), wrap=True), "stretch", spacing=10))
+            sc.add(c)
+        body = (n.get("body") or "").strip()
+        title_only = len(body) <= len(n.get("title") or "") + 60
+        sc.add(label("원문", "H3"))
+        c = Card(flat=True)
+        if title_only:
+            c.add(label("이 글은 전체게시물 목록에서 제목만 가져왔어요. 본문은 LMS에서 볼 수 있어요.", "Muted", wrap=True))
+        else:
+            c.add(label(no_emoji(body), wrap=True, select=True))
+        sc.add(c)
+        sc.end()
+        bar = QHBoxLayout()
+        bar.setContentsMargins(26, 8, 26, 16)
+        bar.addStretch(1)
+        if n.get("url"):
+            o = IconButton("LMS에서 열기", "link")
+            o.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(n["url"])))
+            bar.addWidget(o)
+        cp = IconButton("원문 복사", "copy")
+        cp.clicked.connect(lambda: (QApplication.clipboard().setText(f"{n.get('title', '')}\n\n{body}"), cp.setText("복사됨")))
+        bar.addWidget(cp)
+        close = IconButton("닫기", None, "Primary")
+        close.clicked.connect(self.accept)
+        bar.addWidget(close)
+        outer.addLayout(bar)
+
+
 class SchedulePage(Scroll):
     nav_key = "schedule"
     TYPE = {"assignment": "과제", "quiz": "퀴즈", "discussion_topic": "토론", "calendar_event": "일정", "wiki_page": "페이지",
@@ -233,8 +337,9 @@ class SchedulePage(Scroll):
                     card.add(hline())
                 card.add(self._item_row(it))
             self.add(card)
-        # LMS 받은 메시지·공지 한 줄 요약
-        ns = [n for n in be.notices() if n.get("summary") or n.get("title")][:15]
+        # LMS 받은 메시지·공지 한 줄 요약 (누르면 자세히)
+        ns = [n for n in be.notices() if n.get("summary") or n.get("title")][:20]
+        pend, busy = be.notices_state()
         if not ns:  # 아직 없을 때도 어디서 오는지 알 수 있게
             self.add(row(label("공지·메시지 요약", "H2"), "stretch"))
             c = Card(flat=True)
@@ -242,25 +347,27 @@ class SchedulePage(Scroll):
                         "크롬 사이드 패널 → 일정 → '지금 가져오기'를 누르면 가져와요. 가져올 기간과 자동 가져오기는 사이드 패널 → 설정에서 정해요.", "Muted", wrap=True))
             self.add(c)
         if ns:
-            self.add(row(label("공지·메시지 요약", "H2"), label("LMS 받은 메시지·과목 공지 · 날짜는 위 일정에 들어가요", "Faint"), "stretch"))
+            sub = f"AI가 {pend}개 정리하는 중 · 끝나면 자동으로 바뀌어요" if pend and busy else "누르면 자세히 · 날짜는 위 일정에 들어가요"
+            self.add(row(label("공지·메시지 요약", "H2"), label(sub, "Faint"), "stretch"))
             card = Card()
             for k, n in enumerate(ns):
                 if k:
                     card.add(hline())
-                left = QVBoxLayout()
-                left.setSpacing(1)
-                left.addWidget(label(n.get("summary") or n.get("title", ""), "H3" if n.get("summary") else "Muted", wrap=True))
-                when = time.strftime("%m/%d", time.localtime(n["date"])) if n.get("date") else ""
-                kind = "메시지" if n.get("kind") == "message" else "공지"
-                left.addWidget(label(f"{kind} · {n.get('course', '')} · {when} · {n.get('title', '')}" + ("" if n.get("done") else " · 정리 중"), "Faint", wrap=True))
-                h = QHBoxLayout()
-                h.addLayout(left, 1)
-                if n.get("url"):
-                    o = IconButton("LMS", "link", "Ghost")
-                    o.clicked.connect(lambda _=False, u=n["url"]: QDesktopServices.openUrl(QUrl(u)))
-                    h.addWidget(o)
-                card.add(h)
+                card.add(_NoticeRow(n, lambda _=None, n=n: NoticeDialog(self, n).exec()))
             self.add(card)
+        if pend and busy:  # 정리가 끝나면 다시 그려요
+            QTimer.singleShot(4000, self._recheck)
+        self.end()
+
+    def _recheck(self):
+        if not self.isVisible():
+            return
+        pend, busy = be.notices_state()
+        if busy:
+            QTimer.singleShot(4000, self._recheck)
+        else:
+            self.draw()
+
         self.end()
 
     def _item_row(self, it):

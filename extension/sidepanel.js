@@ -312,7 +312,7 @@ async function renderTodo() {
     try {
       const courses = await getCourses();
       const n = await syncNotices(courses, Object.fromEntries(courses.map((c) => [c.id, cleanName(c.name)])), true);
-      $("#ntcs").textContent = n ? `${n}개를 보냈어요. 프로그램이 정리하면 일정·과제 화면의 '공지·메시지 요약'에 나와요.` : "가져온 게 없어요 (LMS에 로그인돼 있는지 확인해 주세요)";
+      $("#ntcs").textContent = n ? `${n}개를 보냈어요. 프로그램이 바로 AI로 정리해요 (보통 1~2분, 끝나면 자동으로 바뀌어요). 프로그램 일정·과제 화면의 '공지·메시지 요약'에서 글을 누르면 자세히 볼 수 있어요.` : "가져온 게 없어요 (LMS에 로그인돼 있는지 확인해 주세요)";
     } catch (e) { $("#ntcs").textContent = "가져오지 못했어요: " + e.message; }
     $("#ntc").disabled = false;
   };

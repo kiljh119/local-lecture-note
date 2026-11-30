@@ -740,16 +740,15 @@ def lms_notices(body: NoticesIn):
     from . import notices
 
     new = notices.save_incoming(body.items)
-    if new:
-        jobs.put((lambda *_: notices.process(), ("notices",)))
-    return {"new": new}
+    notices.kick()  # 새것 + 지난번에 못 끝낸 것까지 바로 정리 (강의 작업과 따로)
+    return {"new": new, "pending": notices.pending()}
 
 
 @app.get("/api/lms/notices")
 def lms_notices_get():
     from . import notices
 
-    return {"items": notices.recent()}
+    return {"items": notices.recent(), "pending": notices.pending(), "busy": notices.busy()}
 
 
 @app.get("/api/schedule")

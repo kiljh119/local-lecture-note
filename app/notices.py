@@ -15,14 +15,28 @@ def _load():
     return review._load(NOTICE_FILE, {"items": {}})
 
 
+def _norm(t):
+    return "".join(ch for ch in str(t or "").lower() if ch.isalnum())
+
+
+def _dupe_board(d, it):
+    """전체게시물 목록(제목만 있음)이 이미 본문까지 받은 과목 공지와 같은 글이면 True."""
+    if not str(it.get("id", "")).startswith("board:"):
+        return False
+    t = _norm(it.get("title"))
+    return bool(t) and any(str(x.get("id", "")).startswith("ann:") and _norm(x.get("title")) == t for x in d["items"].values())
+
+
 def save_incoming(items):
     """새 공지·메시지를 저장. 새로 들어온 개수를 돌려줘요."""
     with _lock:
         d = _load()
         new = 0
+        # 본문 있는 공지를 먼저 넣어야 같은 글의 전체게시물 줄(제목만)을 걸러낼 수 있어요
+        items = sorted(items, key=lambda x: str(x.get("id", "")).startswith("board:"))
         for it in items:
             nid = str(it.get("id") or "")
-            if not nid:
+            if not nid or _dupe_board(d, it):
                 continue
             old = d["items"].get(nid)
             if old and old.get("body") == it.get("body"):
@@ -35,8 +49,33 @@ def save_incoming(items):
 
 def recent(limit=30):
     d = _load()
-    items = sorted(d["items"].values(), key=lambda x: -(x.get("date") or 0))
+    items = [x for x in d["items"].values() if not _dupe_board(d, x)]
+    items.sort(key=lambda x: -(x.get("date") or 0))
     return items[:limit]
+
+
+def _needs(x):
+    """정리가 필요한가: 아직 안 했거나, 예전 버전이 정리해서 '중요한 내용'(points)이 없는 본문 있는 글."""
+    if not x.get("done"):
+        return True
+    return "points" not in x and len(x.get("body") or "") > len(x.get("title") or "") + 60 and x.get("tries", 0) < 3
+
+
+def pending():
+    d = _load()
+    return sum(1 for x in d["items"].values() if _needs(x) and not _dupe_board(d, x))
+
+
+def busy():
+    return _running.locked()
+
+
+def kick():
+    """정리 안 된 공지가 있으면 바로 정리 시작 (강의 작업 줄 뒤에서 기다리지 않게 따로 돌려요)."""
+    if pending() and not busy():
+        threading.Thread(target=process, daemon=True).start()
+        return True
+    return False
 
 
 def _ts(date, time_):
@@ -58,7 +97,8 @@ def process(progress=None):
     if not _running.acquire(blocking=False):
         return 0
     try:
-        todo = [x for x in _load()["items"].values() if not x.get("done")]
+        d0 = _load()
+        todo = [x for x in d0["items"].values() if _needs(x) and not _dupe_board(d0, x)]
         todo.sort(key=lambda x: -(x.get("date") or 0))
         todo = todo[:40]  # 처음에 너무 많으면 최근 것부터
         events = []
@@ -67,33 +107,39 @@ def process(progress=None):
             if progress:
                 progress(f"LMS 공지 정리 중 ({k // 8 + 1}/{(len(todo) + 7) // 8})")
             lines = []
-            for x in part:
+            for n, x in enumerate(part, 1):  # 긴 원래 id 대신 짧은 번호 (AI가 그대로 옮겨 적기 쉽게)
                 when = dt.datetime.fromtimestamp(x.get("date") or 0).strftime("%Y-%m-%d (%a)")
-                lines.append(f"[id={x['id']}] ({'메시지' if x.get('kind') == 'message' else '공지'} · {x.get('course', '')} · {when})\n"
+                lines.append(f"[id=n{n}] ({'메시지' if x.get('kind') == 'message' else '공지'} · {x.get('course', '')} · {when})\n"
                              f"제목: {x.get('title', '')}\n{(x.get('body') or '')[:1500]}")
             try:
                 res = llm.as_list(llm.ask_json(
                     SYS,
                     "다음은 대학 LMS에 온 공지·메시지들이에요. 각각에 대해:\n"
                     "- summary: 학생이 알아야 할 핵심을 한 줄(40자 이내)로\n"
+                    "- points: 본문에 있는 중요한 내용(날짜·장소·방법·제출물·주의할 점)을 2~5개, 각각 짧은 문장으로. 본문이 제목뿐이면 빈 배열\n"
                     "- events: 글에 나온 날짜가 있는 할 일·일정 (시험, 과제·제출 마감, 휴강, 보강, 수업 장소 변경, 발표 등). "
                     "date는 YYYY-MM-DD (글을 쓴 날짜 기준으로 '다음 주 화요일' 같은 말도 실제 날짜로), time은 24시간 HH:MM (예: 오후 2시 → 14:00, 없으면 빈 문자열), "
                     "kind는 시험/과제/휴강/보강/발표/기타 중 하나. 날짜가 없으면 빈 배열.\n"
-                    '형식: [{"id":"...","summary":"...","events":[{"title":"...","date":"YYYY-MM-DD","time":"","kind":"시험"}]}]\n\n'
+                    '형식: [{"id":"n1","summary":"...","points":["..."],"events":[{"title":"...","date":"YYYY-MM-DD","time":"","kind":"시험"}]}]\n\n'
                     + "\n\n".join(lines),
                     max_tokens=2500,
                 ), "notices", "items")
             except llm.LLMError:
-                continue
-            got = {str(r.get("id")): r for r in res}
+                res = []
+            got = {str(r.get("id")).strip().strip("[]").replace("id=", ""): r for r in res if isinstance(r, dict)}
             with _lock:
                 d = _load()
-                for x in part:
-                    r = got.get(str(x["id"]))
-                    if not r:
-                        continue
+                for n, x in enumerate(part, 1):
+                    r = got.get(f"n{n}")
                     cur = d["items"].get(x["id"], x)
+                    if not r:  # AI가 빠뜨렸으면 다음에 다시, 세 번 실패하면 요약 없이 끝냄 ('정리 중'에 머물지 않게)
+                        cur["tries"] = cur.get("tries", 0) + 1
+                        cur["done"] = cur["tries"] >= 3
+                        d["items"][x["id"]] = cur
+                        continue
                     cur["summary"] = str(r.get("summary") or "").strip()[:80]
+                    has_body = len(x.get("body") or "") > len(x.get("title") or "") + 60  # 제목만 있는 글은 '중요한 내용'을 지어내지 않게
+                    cur["points"] = [str(p).strip() for p in (r.get("points") or []) if str(p).strip()][:5] if has_body else []
                     cur["done"] = True
                     cur["events"] = []
                     for i, e in enumerate(r.get("events") or []):

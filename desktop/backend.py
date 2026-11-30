@@ -259,6 +259,14 @@ def notices():
     return n.recent()
 
 
+def notices_state():
+    """(정리 안 된 개수, 지금 정리 중인지). 남은 게 있으면 바로 정리를 시작해요."""
+    from app import notices as n
+
+    n.kick()
+    return n.pending(), n.busy()
+
+
 def schedule_done(item_id, on=True):
     from app import review
 
