@@ -27,8 +27,21 @@ def _dupe_board(d, it):
     return bool(t) and any(str(x.get("id", "")).startswith("ann:") and _norm(x.get("title")) == t for x in d["items"].values())
 
 
-def save_incoming(items):
-    """새 공지·메시지를 저장. 새로 들어온 개수를 돌려줘요."""
+def known():
+    """확장이 '바뀐 것만' 가져오도록 이미 가진 글 목록을 알려줘요.
+    ids: 메시지(답장 수 포함)·과목 공지 id / board: 전체게시물 '제목|날짜' → 글 주소를 이미 아는지."""
+    d = _load()
+    ids, board = [], {}
+    for k, x in d["items"].items():
+        if k.startswith("board:"):
+            board[f"{x.get('title', '')}|{int(x.get('date') or 0)}"] = bool(x.get("locked") or "/discussion_topics/" in str(x.get("url") or ""))
+        else:
+            ids.append(k)
+    return {"ids": ids, "board": board}
+
+
+def save_incoming(items, redo=False):
+    """새 공지·메시지를 저장. 새로 들어온 개수를 돌려줘요. redo=True(전체 갱신)면 받은 글을 모두 다시 정리해요."""
     with _lock:
         d = _load()
         new = 0
@@ -46,7 +59,10 @@ def save_incoming(items):
                     nid = same
                     it = {**it, "id": same}
             old = d["items"].get(nid)
-            if old and old.get("body") == it.get("body"):
+            if old and redo:
+                old.pop("points", None)
+                old.pop("tries", None)
+            if old and old.get("body") == it.get("body") and not redo:
                 for k in ("url", "locked"):  # 본문은 같아도 실제 글 주소 같은 건 새로 알게 될 수 있어요
                     if k in it:
                         old[k] = it[k]

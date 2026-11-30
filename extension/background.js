@@ -55,7 +55,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     case "track": badgeFor(tabId, m.lecture); break;
     case "detected": detected[tabId] = m.item; waiters[tabId]?.(m.item); break;
     case "bulkOne": bulkOne(m).then(reply); return true;
-    case "scrapeBoard": scrapeBoard(m.cutoff || 0).then(reply).catch(() => reply([])); return true;
+    case "scrapeBoard": scrapeBoard(m.cutoff || 0, m.known || []).then(reply).catch(() => reply([])); return true;
     case "download":
       chrome.downloads.download({ url: m.url, filename: m.filename.replace(/[\\:*?"<>|]/g, "_"), conflictAction: "uniquify" },
         (id) => reply({ ok: !!id && !chrome.runtime.lastError }));
@@ -183,7 +183,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
 
 // ---- LMS '전체게시물'(모든 과목 공지) 목록 읽기 ----
 // 이 게시판은 별도 로그인 토큰으로만 API가 열려서, 토큰은 건드리지 않고 화면에 보이는 목록(과목·제목·날짜)을 읽어요
-async function scrapeBoard(cutoff = 0) {
+async function scrapeBoard(cutoff = 0, known = []) {
   const tab = await chrome.tabs.create({ url: "https://mylms.korea.ac.kr/accounts/1/external_tools/10?launch_type=global_navigation", active: false });
   try {
     for (let i = 0; i < 20; i++) {  // 최대 20초 기다리며 표가 그려졌는지 확인
@@ -191,8 +191,9 @@ async function scrapeBoard(cutoff = 0) {
       // 쪽마다: 목록(과목·제목·작성자·날짜) + 글 실제 주소(제목을 누를 때 가려는 주소만 기록, 이동은 막아요) → 다음 쪽
       // 정한 기간(cutoff)보다 오래된 글이 나오면 멈춰요
       const [res] = await chrome.scripting.executeScript({
-        target: { tabId: tab.id }, world: "MAIN", args: [cutoff],
-        func: async (cutoff) => {
+        target: { tabId: tab.id }, world: "MAIN", args: [cutoff, known],
+        func: async (cutoff, known) => {
+          const have = new Set(known);
           const doc = [...document.querySelectorAll("iframe")].map((f) => { try { return f.contentDocument; } catch (e) { return null; } })
             .find((d) => d && d.querySelector("table tbody tr"));
           if (!doc) return null;
@@ -205,7 +206,7 @@ async function scrapeBoard(cutoff = 0) {
           try {
             for (let page = 1; page <= 30; page++) {
               const rows = [...doc.querySelectorAll("table tbody tr")];
-              let old = false;
+              let old = false, fresh = 0;
               for (const tr of rows) {
                 // 넓은 화면: 번호|제목|작성자|날짜|조회 칸 / 좁은 화면: 한 칸에 제목 + (작성자·날짜·조회) → 둘 다 읽어요
                 const td = [...tr.children].map((c) => c.innerText.trim());
@@ -227,10 +228,15 @@ async function scrapeBoard(cutoff = 0) {
                 seen.add(key);
                 const row = { no: /^\d+$/.test(td[0]) ? td[0] : "", course: parts.length > 1 ? parts[0] : "", title, author, date };
                 if (cutoff && ts(row.date) && ts(row.date) < cutoff) { old = true; continue; }
-                if (window.navigation && span) { last = null; span.click(); await wait(120); if (last) row.url = last; }
+                const isKnown = have.has(title + "|" + Math.round(ts(date) / 1000));
+                if (!isKnown) {
+                  fresh++;
+                  if (window.navigation && span) { last = null; span.click(); await wait(120); if (last) row.url = last; }
+                }
                 all.push(row);
               }
               if (old) break;
+              if (have.size && !fresh) break;  // 이 쪽은 전부 이미 가진 글 → 더 오래된 쪽도 그대로일 테니 멈춰요
               // 다음 쪽: 번호(page+1)가 보이면 그걸, 없으면 번호 옆 화살표(다음 묶음)
               const btns = [...doc.querySelectorAll("div")].filter((e) => {
                 const k = Object.keys(e).find((k) => k.startsWith("__reactProps"));

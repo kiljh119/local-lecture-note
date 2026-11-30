@@ -124,39 +124,50 @@ async function fetchTodos() {
 // 받은 메시지·과목 공지 → 로컬 앱 (앱이 한 줄 요약 + 글 속 날짜를 일정에).
 // 설정: ntcAuto(자동 가져오기, 기본 꺼짐), ntcEvery(분), ntcDays(며칠 전 것까지)
 const htmlText = (h) => new DOMParser().parseFromString(h || "", "text/html").body.textContent.replace(/\s+\n/g, "\n").trim();
-async function syncNotices(courses, cname, force = false) {
+async function syncNotices(courses, cname, force = false, full = false) {
+  // 보통: 프로그램이 이미 가진 글(메시지는 답장 수까지 같은 것)은 건너뛰고 새로 생기거나 바뀐 것만 보내요
+  // full(설정의 '전체 갱신'): 기간 안의 글을 전부 다시 가져와서 AI가 처음부터 다시 정리해요
   const { lastNotices = 0 } = await chrome.storage.local.get("lastNotices");
   const cfg = await chrome.storage.sync.get({ ntcAuto: false, ntcEvery: 60, ntcDays: 30 });
-  if (!force && (!cfg.ntcAuto || Date.now() - lastNotices < cfg.ntcEvery * 60e3)) return 0;
+  if (!force && (!cfg.ntcAuto || Date.now() - lastNotices < cfg.ntcEvery * 60e3)) return { sent: 0, skipped: 0 };
   const cutoff = Date.now() - cfg.ntcDays * 864e5;  // 이 날짜보다 오래된 메시지·게시물은 안 가져와요
   const since = new Date(cutoff).toISOString();
+  let have = { ids: [], board: {} };
+  if (!full) { const k = await api("/api/lms/notices/known"); if (k?.ok) have = k.data; }
+  const ids = new Set(have.ids || []), boardHave = have.board || {};
   const out = [];
+  let skipped = 0;
   try {
     const codes = courses.map((c) => `context_codes[]=course_${c.id}`).join("&");
-    const ann = await canvas(`/api/v1/announcements?${codes}&start_date=${since}&per_page=50`, 2);
+    const ann = await canvas(`/api/v1/announcements?${codes}&start_date=${since}&per_page=50`, 10);
     for (const a of ann) {
+      if (ids.has(`ann:${a.id}`)) { skipped++; continue; }
       const cid = +(a.context_code || "").replace("course_", "");
       out.push({ id: `ann:${a.id}`, kind: "announcement", course: cname[cid] || "", title: a.title || "",
         body: htmlText(a.message).slice(0, 4000), date: Date.parse(a.posted_at || a.created_at) / 1000, url: a.html_url || null });
     }
   } catch {}
   try {
-    const convs = await canvas(`/api/v1/conversations?scope=inbox&per_page=50`, 3);
-    for (const c of convs.filter((c) => Date.parse(c.last_message_at) >= cutoff).slice(0, 150)) {
+    const convs = await canvas(`/api/v1/conversations?scope=inbox&per_page=50`, 10);
+    for (const c of convs.filter((c) => Date.parse(c.last_message_at) >= cutoff)) {
+      const id = `msg:${c.id}:${c.message_count || 0}`;
+      if (ids.has(id)) { skipped++; continue; }  // 답장이 안 늘었으면 그대로
       let body = c.last_message || "";
       try {  // 미리보기 말고 전체 내용 (읽음 표시는 바꾸지 않아요)
-        const full = await canvas(`/api/v1/conversations/${c.id}?auto_mark_as_read=false`);
-        body = (full.messages || []).map((m) => m.body).reverse().join("\n---\n") || body;
+        const fullc = await canvas(`/api/v1/conversations/${c.id}?auto_mark_as_read=false`);
+        body = (fullc.messages || []).map((m) => m.body).reverse().join("\n---\n") || body;
       } catch {}
-      out.push({ id: `msg:${c.id}:${c.message_count || 0}`, kind: "message", course: c.context_name || "", title: c.subject || "(제목 없음)",
+      out.push({ id, kind: "message", course: c.context_name || "", title: c.subject || "(제목 없음)",
         body: body.slice(0, 4000), date: Date.parse(c.last_message_at) / 1000, url: `${LMS}/conversations#filter=type=inbox` });
     }
   } catch {}
-  try {  // 전체게시물 (모든 과목 공지): 화면에 보이는 목록을 읽어요
-    const rows = await send({ type: "scrapeBoard", cutoff });
+  try {  // 전체게시물 (모든 과목 공지): 쪽마다 읽어요 (이미 가진 글만 있는 쪽이 나오면 멈춰요)
+    const known = full ? [] : Object.keys(boardHave).filter((k) => boardHave[k]);
+    const rows = await send({ type: "scrapeBoard", cutoff, known });
     for (const r of rows || []) {
       const ts = Date.parse((r.date || "").replace(" ", "T") + ":00+09:00") / 1000;
       if (ts && ts * 1000 < cutoff) continue;
+      if (!full && boardHave[`${r.title}|${ts}`]) { skipped++; continue; }
       // 글 본문: 실제 글 주소를 알면 LMS에서 읽어요 (지난 학기·아직 안 열린 과목은 LMS가 막아서 제목만)
       let body = "", locked = false;
       const m = (r.url || "").match(/\/courses\/(\d+)\/discussion_topics\/(\d+)/);
@@ -169,11 +180,9 @@ async function syncNotices(courses, cname, force = false) {
         date: ts || null, url: r.url || `${LMS}/accounts/1/external_tools/10?launch_type=global_navigation` });
     }
   } catch {}
-  if (out.length) {
-    const r = await api("/api/lms/notices", "POST", { items: out });
-    if (r?.ok) await chrome.storage.local.set({ lastNotices: Date.now() });  // 보낸 뒤에만 '가져옴'으로 (실패하면 다음에 다시)
-  }
-  return out.length;
+  const res = out.length ? await api("/api/lms/notices", "POST", { items: out, redo: full }) : { ok: true };
+  if (res?.ok) await chrome.storage.local.set({ lastNotices: Date.now() });  // 보낸 뒤에만 '가져옴'으로 (실패하면 다음에 다시)
+  return { sent: out.length, skipped };
 }
 const typeName = { assignment: "과제", quiz: "퀴즈", discussion_topic: "토론", calendar_event: "일정", wiki_page: "페이지", planner_note: "메모" };
 function dueTag(it) {
@@ -319,8 +328,10 @@ async function renderTodo() {
     $("#ntcs").innerHTML = `<span class="spin"></span> LMS에서 메시지·게시물 가져오는 중 (전체게시물은 뒤에서 잠깐 열어요)`;
     try {
       const courses = await getCourses();
-      const n = await syncNotices(courses, Object.fromEntries(courses.map((c) => [c.id, cleanName(c.name)])), true);
-      $("#ntcs").textContent = n ? `${n}개를 보냈어요. 프로그램이 바로 AI로 정리해요 (보통 1~2분, 끝나면 자동으로 바뀌어요). 프로그램 일정·과제 화면의 '공지·메시지 요약'에서 글을 누르면 자세히 볼 수 있어요.` : "가져온 게 없어요 (LMS에 로그인돼 있는지 확인해 주세요)";
+      const { sent, skipped } = await syncNotices(courses, Object.fromEntries(courses.map((c) => [c.id, cleanName(c.name)])), true);
+      $("#ntcs").textContent = sent
+        ? `새로 생기거나 바뀐 글 ${sent}개를 보냈어요${skipped ? ` (이미 정리한 ${skipped}개는 건너뜀)` : ""}. 프로그램이 바로 AI로 정리해요 (끝나면 자동으로 바뀌어요). 일정·과제 화면의 '공지·메시지 요약'에서 글을 누르면 자세히 볼 수 있어요.`
+        : skipped ? `새 글이 없어요 (이미 정리한 ${skipped}개). 모두 다시 정리하려면 설정 → '전체 갱신'.` : "가져온 게 없어요 (LMS에 로그인돼 있는지 확인해 주세요)";
     } catch (e) { $("#ntcs").textContent = "가져오지 못했어요: " + e.message; }
     $("#ntc").disabled = false;
   };
@@ -441,7 +452,9 @@ async function renderSettings() {
       <div class="row" style="margin-bottom:8px"><span class="grow">가져올 기간</span><select id="ntcDays"><option value="7">최근 7일</option><option value="14">최근 14일</option><option value="30">최근 30일</option><option value="60">최근 60일</option><option value="90">최근 90일</option><option value="180">최근 180일</option><option value="365">최근 1년</option></select></div>
       <label class="chk"><input type="checkbox" id="ntcAuto">자동으로 가져오기</label>
       <div class="row" style="margin:4px 0 6px"><span class="grow muted">자동으로 가져오는 간격</span><select id="ntcEvery"><option value="30">30분마다</option><option value="60">1시간마다</option><option value="180">3시간마다</option><option value="720">12시간마다</option><option value="1440">하루에 한 번</option></select></div>
-      <div class="muted">켜면 사이드 패널(홈·일정)을 열 때 간격이 지났으면 가져와요. 끄면 일정 화면의 '지금 가져오기'를 눌렀을 때만. 가져온 글은 이 컴퓨터의 AI가 한 줄로 요약하고 날짜는 일정에 넣어요.</div></div>
+      <div class="muted">켜면 사이드 패널(홈·일정)을 열 때 간격이 지났으면 가져와요. 끄면 일정 화면의 '지금 가져오기'를 눌렀을 때만. 가져온 글은 이 컴퓨터의 AI가 한 줄로 요약하고 날짜는 일정에 넣어요. 평소에는 새로 생기거나 바뀐 글만 가져와요.</div>
+      <div class="actions"><button id="ntcFull">${ic("refresh")}전체 갱신</button></div>
+      <div class="muted" id="ntcFulls">기간 안의 글을 전부 다시 가져오고 AI가 처음부터 다시 정리해요 (오래 걸려요).</div></div>
     <div class="eyebrow">마감 알림</div><div class="card">
       <label class="chk"><input type="checkbox" id="notify">알림 켜기</label>
       <div class="row"><label class="chk"><input type="checkbox" id="notifyD3">3일 전</label><label class="chk"><input type="checkbox" id="notifyD1">1일 전</label><label class="chk"><input type="checkbox" id="notify3h">3시간 전</label></div>
@@ -454,6 +467,16 @@ async function renderSettings() {
     <div class="eyebrow">확장 데이터</div><div class="card"><div class="muted">버튼 위치·설정·알림 기록을 지워요. 강의노트는 지우지 않아요.</div>
       <div class="actions"><button id="clear">${ic("x")}확장 데이터 지우기</button></div></div>`;
   for (const k of ["notify", "notifyD3", "notifyD1", "notify3h", "popup_lms", "popup_youtube", "ntcAuto"]) { $("#" + k).checked = s[k]; $("#" + k).onchange = () => chrome.storage.sync.set({ [k]: $("#" + k).checked }); }
+  $("#ntcFull").onclick = async () => {
+    $("#ntcFull").disabled = true;
+    $("#ntcFulls").innerHTML = `<span class="spin"></span> 기간 안의 메시지·게시물을 전부 가져오는 중`;
+    try {
+      const courses = await getCourses();
+      const { sent } = await syncNotices(courses, Object.fromEntries(courses.map((c) => [c.id, cleanName(c.name)])), true, true);
+      $("#ntcFulls").textContent = sent ? `${sent}개를 보냈어요. 프로그램이 모두 다시 정리해요.` : "가져온 게 없어요 (LMS에 로그인돼 있는지 확인해 주세요)";
+    } catch (e) { $("#ntcFulls").textContent = "가져오지 못했어요: " + e.message; }
+    $("#ntcFull").disabled = false;
+  };
   for (const k of ["speed", "language", "ntcDays", "ntcEvery"]) { $("#" + k).value = s[k]; $("#" + k).onchange = () => chrome.storage.sync.set({ [k]: $("#" + k).value }); }
   api("/api/health").then((h) => $("#srv") && ($("#srv").innerHTML = serverCard(h)));
   $("#test").onclick = () => send({ type: "testNotify" });

@@ -732,6 +732,7 @@ def schedule_sync(body: SchedIn):
 
 class NoticesIn(BaseModel):
     items: list[dict]
+    redo: bool = False  # 전체 갱신: 받은 글을 모두 다시 정리
 
 
 @app.post("/api/lms/notices")
@@ -739,9 +740,17 @@ def lms_notices(body: NoticesIn):
     """확장이 가져온 LMS 받은 메시지·공지 → 새것만 AI로 요약하고 날짜는 일정에 (백그라운드)."""
     from . import notices
 
-    new = notices.save_incoming(body.items)
+    new = notices.save_incoming(body.items, body.redo)
     notices.kick()  # 새것 + 지난번에 못 끝낸 것까지 바로 정리 (강의 작업과 따로)
     return {"new": new, "pending": notices.pending()}
+
+
+@app.get("/api/lms/notices/known")
+def lms_notices_known():
+    """확장이 이미 정리한 글은 건너뛰고 바뀐 것만 가져오게."""
+    from . import notices
+
+    return notices.known()
 
 
 @app.get("/api/lms/notices")
