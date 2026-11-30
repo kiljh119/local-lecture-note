@@ -300,7 +300,7 @@ class SchedulePage(Scroll):
         from .calendar_view import ScheduleCalendar
 
         cal_card = Card()
-        cal = ScheduleCalendar(s.get("items", []))
+        cal = ScheduleCalendar(s.get("items", []) + s.get("old_items", []))
         cal_card.add(cal)
         self.add(cal_card)
         day_box = Card(flat=True)
@@ -310,7 +310,7 @@ class SchedulePage(Scroll):
             from .widgets import clear as _clear
 
             _clear(day_box.lay)
-            its = [it for it in s.get("items", []) if it.get("due_ts") and time.localtime(it["due_ts"])[:3] == (d.year, d.month, d.day)]
+            its = [it for it in s.get("items", []) + s.get("old_items", []) if it.get("due_ts") and time.localtime(it["due_ts"])[:3] == (d.year, d.month, d.day)]
             day_box.add(label(f"{d.month}월 {d.day}일 ({'월화수목금토일'[d.weekday()]}) · {len(its)}개", "H3"))
             if not its:
                 day_box.add(label("이날은 마감·일정이 없어요.", "Muted"))
@@ -377,7 +377,7 @@ class SchedulePage(Scroll):
         left.addWidget(label(it["title"], "H3", wrap=True))
         lt = time.localtime(it["due_ts"]) if it.get("due_ts") else None
         due = f"{lt.tm_mon}/{lt.tm_mday} ({'월화수목금토일'[lt.tm_wday]}) {lt.tm_hour:02d}:{lt.tm_min:02d}" if lt else ""
-        left.addWidget(label(f"{self.TYPE.get(it.get('type'), '항목')} · {it.get('course', '')}{' · ' + due if due else ''}", "Faint"))
+        left.addWidget(label(f"{self.TYPE.get(it.get('type'), '항목')} · {_short_course(it.get('course', ''))}{' · ' + due if due else ''}", "Faint"))
         if it.get("note"):
             left.addWidget(label(it["note"], "Muted", wrap=True))
         right = [self._badge(it)]

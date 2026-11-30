@@ -132,6 +132,7 @@ def clear(layout):
         it = layout.takeAt(0)
         w = it.widget()
         if w:
+            w.hide()  # 지워지기 전 한 순간에 새 내용과 겹쳐 그려지지 않게
             w.deleteLater()
         elif it.layout():
             clear(it.layout())

@@ -210,12 +210,14 @@ def schedule():
         extra = notices.schedule_items()
     except Exception:  # noqa: BLE001
         extra = []
+    old = []
     for it in d.get("items", []) + extra:
         due = it.get("due_ts")
-        if due and due < now - 30 * DAY:  # 마감 30일 지난 건 숨김
-            continue
-        keep.append(it | {"done": it["id"] in done})
+        row = it | {"done": it["id"] in done}
+        # 마감 30일 지난 건 목록에서는 숨기고, 달력에서는 지난 달로 넘겨 보면 보이게 따로 줘요
+        (old if due and due < now - 30 * DAY else keep).append(row)
     d["items"] = keep
+    d["old_items"] = old
     return d
 
 

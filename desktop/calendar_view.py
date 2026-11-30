@@ -109,6 +109,7 @@ class MonthGrid(QWidget):
             p.drawText(QRectF(i * cw, 0, cw, head), Qt.AlignCenter, w)
         today = dt.date.today()
         fm = QFontMetrics(chip)
+        now_ts = dt.datetime.now().timestamp()
         for k, d in enumerate(self.days()):
             r, c = divmod(k, 7)
             rect = QRectF(c * cw + 2, head + r * ch + 2, cw - 4, ch - 4)
@@ -144,16 +145,19 @@ class MonthGrid(QWidget):
             y = rect.top() + 28
             p.setFont(chip)
             for it in show:
+                past = it.get("due_ts", 0) < now_ts  # 지난 일정은 흐리게
                 col = QColor(kind_color(it))
+                if past:
+                    col.setAlpha(130)
                 bar = QRectF(rect.left() + 4, y, rect.width() - 8, line_h)
                 bg = QColor(col)
-                bg.setAlpha(40 if not out else 20)
+                bg.setAlpha(20 if out or past else 40)
                 p.setPen(Qt.NoPen)
                 p.setBrush(bg)
                 p.drawRoundedRect(bar, 4, 4)
                 p.setBrush(col)
                 p.drawRoundedRect(QRectF(bar.left(), bar.top() + 2, 3, line_h - 4), 1.5, 1.5)
-                p.setPen(QColor(T["text3"] if out or it.get("done") or it.get("submitted") else T["text"]))
+                p.setPen(QColor(T["text3"] if out or past or it.get("done") or it.get("submitted") else T["text"]))
                 text = fm.elidedText(it.get("title", ""), Qt.ElideRight, int(bar.width() - 10))
                 p.drawText(bar.adjusted(7, 0, -2, 0), Qt.AlignVCenter | Qt.AlignLeft, text)
                 y += line_h + 2
@@ -193,6 +197,15 @@ class ScheduleCalendar(QWidget):
         h.addSpacing(8)
         h.addWidget(today)
         v.addLayout(h)
+        # 이 달에 아무것도 없으면: 가장 가까운 일정이 있는 달로 가는 버튼
+        self.empty = QHBoxLayout()
+        self.empty_lbl = label("", "Muted")
+        self.empty_btn = IconButton("", "right")
+        self.empty_btn.clicked.connect(self._jump)
+        self.empty.addWidget(self.empty_lbl)
+        self.empty.addWidget(self.empty_btn)
+        self.empty.addStretch(1)
+        v.addLayout(self.empty)
         v.addWidget(self.grid)
         self.grid.picked.connect(self.picked.emit)
         self.grid.picked.connect(lambda _: self._title())
@@ -200,6 +213,28 @@ class ScheduleCalendar(QWidget):
 
     def _title(self):
         self.title.setText(f"{self.grid.year}년 {self.grid.month}월")
+        self._near = None
+        if self.month_count() == 0 and self.grid.by_day:
+            cur = dt.date(self.grid.year, self.grid.month, 15)
+            self._near = min(self.grid.by_day, key=lambda d: abs((d - cur).days))
+        on = self._near is not None
+        self.empty_lbl.setVisible(on)
+        self.empty_btn.setVisible(on)
+        if on:
+            n = sum(len(v) for d, v in self.grid.by_day.items() if (d.year, d.month) == (self._near.year, self._near.month))
+            self.empty_lbl.setText("이 달에는 마감·일정이 없어요.")
+            self.empty_btn.setText(f"{self._near.year}년 {self._near.month}월 보기 ({n}개)")
+        elif not self.grid.by_day:
+            self.empty_lbl.setText("아직 달력에 넣을 일정이 없어요. 크롬 확장이 LMS 과제·공지를 가져오면 여기에 표시돼요.")
+            self.empty_lbl.setVisible(True)
+
+    def _jump(self):
+        d = self._near
+        if d:
+            self.grid.selected = d
+            self.grid.set_month(d.year, d.month)
+            self._title()
+            self.picked.emit(d)
 
     def shift(self, n):
         y, m = self.grid.year, self.grid.month + n
