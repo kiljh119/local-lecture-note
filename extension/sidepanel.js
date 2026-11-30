@@ -123,11 +123,10 @@ async function fetchTodos() {
 
 // 받은 메시지·과목 공지 → 로컬 앱 (앱이 한 줄 요약 + 글 속 날짜를 일정에). 30분에 한 번
 const htmlText = (h) => new DOMParser().parseFromString(h || "", "text/html").body.textContent.replace(/\s+\n/g, "\n").trim();
-async function syncNotices(courses, cname) {
+async function syncNotices(courses, cname, force = false) {
   const { lastNotices = 0 } = await chrome.storage.local.get("lastNotices");
-  if (Date.now() - lastNotices < 30 * 60e3) return;
-  await chrome.storage.local.set({ lastNotices: Date.now() });
-  const since = new Date(Date.now() - 60 * 864e5).toISOString();
+  if (!force && Date.now() - lastNotices < 30 * 60e3) return 0;
+  const since = new Date(Date.now() - 200 * 864e5).toISOString();
   const out = [];
   try {
     const codes = courses.map((c) => `context_codes[]=course_${c.id}`).join("&");
@@ -140,7 +139,7 @@ async function syncNotices(courses, cname) {
   } catch {}
   try {
     const convs = await canvas(`/api/v1/conversations?scope=inbox&per_page=30`, 1);
-    for (const c of convs.filter((c) => Date.parse(c.last_message_at) > Date.now() - 60 * 864e5).slice(0, 25)) {
+    for (const c of convs.slice(0, 20)) {  // 오래된 것도 최근 20개 (지난 날짜는 일정에서 알아서 빠져요)
       let body = c.last_message || "";
       try {  // 미리보기 말고 전체 내용 (읽음 표시는 바꾸지 않아요)
         const full = await canvas(`/api/v1/conversations/${c.id}?auto_mark_as_read=false`);
@@ -150,7 +149,19 @@ async function syncNotices(courses, cname) {
         body: body.slice(0, 4000), date: Date.parse(c.last_message_at) / 1000, url: `${LMS}/conversations#filter=type=inbox` });
     }
   } catch {}
-  if (out.length) api("/api/lms/notices", "POST", { items: out });
+  try {  // 전체게시물 (모든 과목 공지): 화면에 보이는 목록을 읽어요
+    const rows = await send({ type: "scrapeBoard" });
+    for (const r of rows || []) {
+      const ts = Date.parse((r.date || "").replace(" ", "T") + ":00+09:00") / 1000;
+      out.push({ id: `board:${r.no}:${r.title}`.slice(0, 120), kind: "announcement", course: cleanName(r.course || ""),
+        title: r.title || "", body: `${r.title || ""} (작성: ${r.author || ""}, ${r.date || ""})`, date: ts || null, url: `${LMS}/accounts/1/external_tools/10?launch_type=global_navigation` });
+    }
+  } catch {}
+  if (out.length) {
+    const r = await api("/api/lms/notices", "POST", { items: out });
+    if (r?.ok) await chrome.storage.local.set({ lastNotices: Date.now() });  // 보낸 뒤에만 '가져옴'으로 (실패하면 다음에 다시)
+  }
+  return out.length;
 }
 const typeName = { assignment: "과제", quiz: "퀴즈", discussion_topic: "토론", calendar_event: "일정", wiki_page: "페이지", planner_note: "메모" };
 function dueTag(it) {
@@ -285,10 +296,22 @@ async function renderHome() {
 async function renderTodo() {
   const o = await chrome.storage.local.get({ tPeriod: "all", tSort: "due", tShow: "left" });
   $("#main").innerHTML = `<h2>할 일 · 일정</h2>
+    <div class="card wash"><div class="row"><div class="grow muted">LMS 메시지함·전체게시물을 AI가 읽고 한 줄 요약 + 날짜는 일정에 넣어요 (30분마다 자동)</div>
+      <button id="ntc">${ic("refresh")}지금 가져오기</button></div><div class="muted" id="ntcs"></div></div>
     <div class="filters"><div class="seg"><button data-show="left">남은 과제</button><button data-show="all">전체</button></div>
       <select id="period"><option value="all">전체 기간</option><option value="today">오늘</option><option value="week">이번 주</option><option value="24h">24시간 이내</option><option value="7d">7일 이내</option></select>
       <select id="sort"><option value="due">마감 빠른 순</option><option value="due-desc">마감 늦은 순</option><option value="lms">LMS 순서</option></select></div>
     <div id="list"><div class="card wash"><span class="spin"></span> 불러오는 중</div></div>`;
+  $("#ntc").onclick = async () => {
+    $("#ntc").disabled = true;
+    $("#ntcs").innerHTML = `<span class="spin"></span> LMS에서 메시지·게시물 가져오는 중 (전체게시물은 뒤에서 잠깐 열어요)`;
+    try {
+      const courses = await getCourses();
+      const n = await syncNotices(courses, Object.fromEntries(courses.map((c) => [c.id, cleanName(c.name)])), true);
+      $("#ntcs").textContent = n ? `${n}개를 보냈어요. 프로그램이 정리하면 일정·과제 화면의 '공지·메시지 요약'에 나와요.` : "가져온 게 없어요 (LMS에 로그인돼 있는지 확인해 주세요)";
+    } catch (e) { $("#ntcs").textContent = "가져오지 못했어요: " + e.message; }
+    $("#ntc").disabled = false;
+  };
   document.querySelectorAll("[data-show]").forEach((b) => { b.classList.toggle("on", b.dataset.show === o.tShow); b.onclick = () => { chrome.storage.local.set({ tShow: b.dataset.show }); renderTodo(); }; });
   $("#period").value = o.tPeriod; $("#sort").value = o.tSort;
   $("#period").onchange = () => { chrome.storage.local.set({ tPeriod: $("#period").value }); renderTodo(); };

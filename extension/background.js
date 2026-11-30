@@ -55,6 +55,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     case "track": badgeFor(tabId, m.lecture); break;
     case "detected": detected[tabId] = m.item; waiters[tabId]?.(m.item); break;
     case "bulkOne": bulkOne(m).then(reply); return true;
+    case "scrapeBoard": scrapeBoard().then(reply).catch(() => reply([])); return true;
     case "download":
       chrome.downloads.download({ url: m.url, filename: m.filename.replace(/[\\:*?"<>|]/g, "_"), conflictAction: "uniquify" },
         (id) => reply({ ok: !!id && !chrome.runtime.lastError }));
@@ -179,6 +180,36 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
       break;
   }
 });
+
+// ---- LMS '전체게시물'(모든 과목 공지) 목록 읽기 ----
+// 이 게시판은 별도 로그인 토큰으로만 API가 열려서, 토큰은 건드리지 않고 화면에 보이는 목록(과목·제목·날짜)을 읽어요
+async function scrapeBoard() {
+  const tab = await chrome.tabs.create({ url: "https://mylms.korea.ac.kr/accounts/1/external_tools/10?launch_type=global_navigation", active: false });
+  try {
+    for (let i = 0; i < 20; i++) {  // 최대 20초 기다리며 표가 그려졌는지 확인
+      await new Promise((r) => setTimeout(r, 1000));
+      const res = await chrome.scripting.executeScript({
+        target: { tabId: tab.id, allFrames: true },
+        func: () => {
+          if (!location.pathname.includes("/learningx_board/total_board")) return null;
+          const rows = [...document.querySelectorAll("table tbody tr")];
+          if (!rows.length) return null;
+          return rows.map((tr) => {
+            const td = [...tr.children].map((c) => c.innerText.trim());
+            const span = tr.children[1]?.querySelector("span");
+            const parts = span ? [...span.children].map((c) => c.innerText.trim()).filter(Boolean) : [];
+            return { no: td[0], course: parts.length > 1 ? parts[0] : "", title: parts.length > 1 ? parts.slice(1).join(" ") : td[1], author: td[2], date: td[3] };
+          });
+        },
+      }).catch(() => []);
+      const got = res.map((r) => r.result).find((x) => Array.isArray(x) && x.length);
+      if (got) return got;
+    }
+    return [];
+  } finally {
+    chrome.tabs.remove(tab.id).catch(() => {});
+  }
+}
 
 // ---- 마감 알림 (D-3, D-1, 3시간 전) ----
 function notify(id, title, message) {

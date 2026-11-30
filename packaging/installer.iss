@@ -1,6 +1,6 @@
 ﻿; 로컬 강의노트 설치 프로그램 (Inno Setup 6) — 빌드: packaging\build.bat
 #define AppName "로컬 강의노트"
-#define AppVersion "0.8.1"
+#define AppVersion "0.8.2"
 #define AppExe "LocalLectureNote.exe"
 #ifndef DistDir
   #define DistDir GetEnv("USERPROFILE") + "\.lecturenote\build\dist\LocalLectureNote"

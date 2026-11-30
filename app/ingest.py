@@ -162,7 +162,7 @@ def decode_audio(src, lid=None, sr=16000):
                 chunks.append(f.to_ndarray().reshape(-1))
             if lid and dur and frame.time is not None and frame.time - last > 5:
                 last = frame.time
-                store.update_meta(lid, status="오디오 받는 중", progress=min(99, int(frame.time / dur * 100)))
+                store.set_progress(lid, "오디오 받는 중", frame.time / dur)
         for f in rs.resample(None):
             chunks.append(f.to_ndarray().reshape(-1))
     if not chunks:
@@ -174,7 +174,7 @@ def transcribe(lid: str, media, language: str | None = None, time_scale: float =
     """time_scale: 2배속으로 녹음한 경우 2.0 → 타임스탬프를 원래 영상 시간으로 되돌려요."""
     audio = decode_audio(media, lid)
     model = get_whisper()
-    store.update_meta(lid, status="받아쓰는 중", progress=0)
+    store.set_progress(lid, "받아쓰는 중", 0)
     segments, info = model.transcribe(
         audio,
         language=language or None,
@@ -188,9 +188,10 @@ def transcribe(lid: str, media, language: str | None = None, time_scale: float =
         t = s.text.strip()
         if t:
             out.append({"start": round(s.start * time_scale, 2), "end": round(s.end * time_scale, 2), "text": t})
-        store.update_meta(lid, progress=min(99, int(s.end / dur * 100)))
+        store.set_progress(lid, "받아쓰는 중", s.end / dur)
     store.write(lid, "transcript", out)
-    store.update_meta(lid, language=info.language, duration=round(dur * time_scale, 1), progress=100)
+    store.update_meta(lid, language=info.language, duration=round(dur * time_scale, 1))
+    store.set_progress(lid, "받아쓰는 중", 1.0)
     return out
 
 

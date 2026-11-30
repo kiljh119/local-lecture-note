@@ -66,6 +66,7 @@ _recover_interrupted()
 
 def _process(lid, media_path=None, url=None, language=None, media_url=None, time_scale=1.0):
     d = store.lecture_dir(lid)
+    store.update_meta(lid, job="full", progress=0)  # 전체 작업: 0→100 한 번
     if url:
         store.update_meta(lid, status="유튜브에서 받는 중")
         media_path, title = ingest.download_youtube(url, d)
@@ -541,7 +542,7 @@ class HandIn(BaseModel):
 def handnotes(lid: str, body: HandIn):
     """강의자료(PDF·PPT)에 손글씨 필기를 입혀요."""
     def run(lid):
-        store.update_meta(lid, status="필기 준비 중", error=None)
+        store.update_meta(lid, status="필기 준비 중", error=None, job="solo", progress=0)
         notes.make_handnotes(lid, Path(body.file).name, lambda s: store.set_stage(lid, s))
         store.update_meta(lid, status="완료")
 
@@ -555,7 +556,7 @@ def papernotes(lid: str):
     from . import paper
 
     def run(lid):
-        store.update_meta(lid, status="필기 준비 중", error=None)
+        store.update_meta(lid, status="필기 준비 중", error=None, job="solo", progress=0)
         paper.make_papernotes(lid, lambda s: store.set_stage(lid, s))
         store.update_meta(lid, status="완료")
 
@@ -590,12 +591,14 @@ def regenerate(lid: str, what: str):
         raise HTTPException(400)
 
     def run(lid):
-        store.update_meta(lid, status=f"{what} 다시 만드는 중", error=None)
+        store.update_meta(lid, status=f"{what} 다시 만드는 중", error=None, job="full" if what == "all" else "solo", progress=0)
         if what == "all":
             study.generate_all(lid, _progress(lid))
+        elif what == "translate":
+            study.translate_transcript(lid, _progress(lid))
         else:
             REGEN[what](lid)
-        store.update_meta(lid, status="완료")
+        store.update_meta(lid, status="완료", progress=100)
 
     jobs.put((run, (lid,)))
     return {"queued": True}

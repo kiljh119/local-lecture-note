@@ -96,11 +96,45 @@ def transcript(lid, prefer_ko=True):
     return ko or read(lid, "transcript", []) or []
 
 
-def set_stage(lid, status):
-    """단계 이름과 진행률을 같이: '번역 중 (7/24)' → 29%. 개수가 없는 단계는 진행률을 비워요(이전 단계의 100%가 남지 않게)."""
-    m = re.search(r"\((\d+)\s*/\s*(\d+)\)", status or "")
-    pct = min(99, int(int(m.group(1)) / max(1, int(m.group(2))) * 100)) if m else None
+# 강의 한 개 처리 전체를 0→100 한 번으로: 단계마다 전체 진행률의 구간을 나눠 가져요
+PHASES = [  # (상태 글에 들어 있는 말, 시작 %, 끝 %)
+    (("파일 복사", "유튜브에서 받는", "오디오 받는"), 0, 8),
+    (("받아쓰는",), 8, 55),
+    (("용어 바로잡는",), 55, 59),
+    (("섹션 나누는",), 59, 70),
+    (("학습자료 만드는",), 70, 93),
+    (("번역", "빠진 줄"), 93, 99),
+]
+
+
+def overall(status, frac, job="full"):
+    """단계 이름 + 그 단계 안의 진행(0~1) → 전체 진행률(0~99).
+    job='solo'(필기·번역만 다시 등 따로 하는 작업)면 그 작업만으로 0→100."""
+    frac = max(0.0, min(1.0, frac))
+    if job == "solo":
+        return min(99, int(frac * 100))
+    st = status or ""
+    for keys, a, b in PHASES:
+        if any(k in st for k in keys):
+            return min(99, int(a + (b - a) * frac))
+    return None
+
+
+def set_progress(lid, status, frac):
+    """진행률은 뒤로 가지 않아요 (새 작업을 시작할 때만 0으로)."""
+    m = meta(lid)
+    pct = overall(status, frac, m.get("job", "full"))
+    cur = m.get("progress")
+    if pct is not None and isinstance(cur, (int, float)) and cur < 100 and pct < cur:
+        pct = int(cur)
     return update_meta(lid, status=status, progress=pct)
+
+
+def set_stage(lid, status):
+    """'번역 중 (7/24)'처럼 개수가 있으면 그 단계 안의 진행으로 계산해 전체 진행률에 반영해요."""
+    m = re.search(r"\((\d+)\s*/\s*(\d+)\)", status or "")
+    frac = int(m.group(1)) / max(1, int(m.group(2))) if m else 0.0
+    return set_progress(lid, status, frac)
 
 
 def create(title, course="", source="", lecture_no=None):
