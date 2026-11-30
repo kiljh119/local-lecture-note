@@ -141,8 +141,8 @@ async function syncNotices(courses, cname, force = false) {
     }
   } catch {}
   try {
-    const convs = await canvas(`/api/v1/conversations?scope=inbox&per_page=30`, 1);
-    for (const c of convs.filter((c) => Date.parse(c.last_message_at) >= cutoff).slice(0, 30)) {
+    const convs = await canvas(`/api/v1/conversations?scope=inbox&per_page=50`, 3);
+    for (const c of convs.filter((c) => Date.parse(c.last_message_at) >= cutoff).slice(0, 150)) {
       let body = c.last_message || "";
       try {  // 미리보기 말고 전체 내용 (읽음 표시는 바꾸지 않아요)
         const full = await canvas(`/api/v1/conversations/${c.id}?auto_mark_as_read=false`);
@@ -153,7 +153,7 @@ async function syncNotices(courses, cname, force = false) {
     }
   } catch {}
   try {  // 전체게시물 (모든 과목 공지): 화면에 보이는 목록을 읽어요
-    const rows = await send({ type: "scrapeBoard" });
+    const rows = await send({ type: "scrapeBoard", cutoff });
     for (const r of rows || []) {
       const ts = Date.parse((r.date || "").replace(" ", "T") + ":00+09:00") / 1000;
       if (ts && ts * 1000 < cutoff) continue;
@@ -164,7 +164,7 @@ async function syncNotices(courses, cname, force = false) {
         try { body = htmlText((await canvas(`/api/v1/courses/${m[1]}/discussion_topics/${m[2]}`)).message).slice(0, 4000); }
         catch { locked = true; }
       }
-      out.push({ id: `board:${r.no}:${r.title}`.slice(0, 120), kind: "announcement", course: cleanName(r.course || ""),
+      out.push({ id: `board:${r.no || r.date}:${r.title}`.slice(0, 120), kind: "announcement", course: cleanName(r.course || ""),
         title: r.title || "", body: body || `${r.title || ""} (작성: ${r.author || ""}, ${r.date || ""})`, locked,
         date: ts || null, url: r.url || `${LMS}/accounts/1/external_tools/10?launch_type=global_navigation` });
     }

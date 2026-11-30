@@ -55,7 +55,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     case "track": badgeFor(tabId, m.lecture); break;
     case "detected": detected[tabId] = m.item; waiters[tabId]?.(m.item); break;
     case "bulkOne": bulkOne(m).then(reply); return true;
-    case "scrapeBoard": scrapeBoard().then(reply).catch(() => reply([])); return true;
+    case "scrapeBoard": scrapeBoard(m.cutoff || 0).then(reply).catch(() => reply([])); return true;
     case "download":
       chrome.downloads.download({ url: m.url, filename: m.filename.replace(/[\\:*?"<>|]/g, "_"), conflictAction: "uniquify" },
         (id) => reply({ ok: !!id && !chrome.runtime.lastError }));
@@ -183,53 +183,75 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
 
 // ---- LMS '전체게시물'(모든 과목 공지) 목록 읽기 ----
 // 이 게시판은 별도 로그인 토큰으로만 API가 열려서, 토큰은 건드리지 않고 화면에 보이는 목록(과목·제목·날짜)을 읽어요
-async function scrapeBoard() {
+async function scrapeBoard(cutoff = 0) {
   const tab = await chrome.tabs.create({ url: "https://mylms.korea.ac.kr/accounts/1/external_tools/10?launch_type=global_navigation", active: false });
   try {
     for (let i = 0; i < 20; i++) {  // 최대 20초 기다리며 표가 그려졌는지 확인
       await new Promise((r) => setTimeout(r, 1000));
-      const res = await chrome.scripting.executeScript({
-        target: { tabId: tab.id, allFrames: true },
-        func: () => {
-          if (!location.pathname.includes("/learningx_board/total_board")) return null;
-          const rows = [...document.querySelectorAll("table tbody tr")];
-          if (!rows.length) return null;
-          return rows.map((tr) => {
-            const td = [...tr.children].map((c) => c.innerText.trim());
-            const span = tr.children[1]?.querySelector("span");
-            const parts = span ? [...span.children].map((c) => c.innerText.trim()).filter(Boolean) : [];
-            return { no: td[0], course: parts.length > 1 ? parts[0] : "", title: parts.length > 1 ? parts.slice(1).join(" ") : td[1], author: td[2], date: td[3] };
-          });
-        },
-      }).catch(() => []);
-      const got = res.map((r) => r.result).find((x) => Array.isArray(x) && x.length);
-      if (got) {
-        // 글마다 실제 주소 알아내기: 제목을 눌렀을 때 가려는 주소만 기록하고 이동은 막아요 (화면 그대로)
-        try {
-          const [links] = await chrome.scripting.executeScript({
-            target: { tabId: tab.id }, world: "MAIN",
-            func: async () => {
-              const doc = [...document.querySelectorAll("iframe")].map((i) => { try { return i.contentDocument; } catch (e) { return null; } })
-                .find((d) => d && d.querySelector("table tbody tr"));
-              if (!doc || !window.navigation) return [];
-              let last = null;
-              const on = (e) => { last = e.destination.url; if (e.cancelable) e.preventDefault(); };
-              navigation.addEventListener("navigate", on);
-              const out = [];
-              for (const tr of doc.querySelectorAll("table tbody tr")) {
-                last = null;
-                tr.children[1]?.querySelector("span")?.click();
-                await new Promise((r) => setTimeout(r, 150));
-                out.push(last);
+      // 쪽마다: 목록(과목·제목·작성자·날짜) + 글 실제 주소(제목을 누를 때 가려는 주소만 기록, 이동은 막아요) → 다음 쪽
+      // 정한 기간(cutoff)보다 오래된 글이 나오면 멈춰요
+      const [res] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id }, world: "MAIN", args: [cutoff],
+        func: async (cutoff) => {
+          const doc = [...document.querySelectorAll("iframe")].map((f) => { try { return f.contentDocument; } catch (e) { return null; } })
+            .find((d) => d && d.querySelector("table tbody tr"));
+          if (!doc) return null;
+          const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+          const ts = (s) => Date.parse(String(s || "").replace(" ", "T") + ":00+09:00") || 0;
+          let last = null;
+          const on = (e) => { last = e.destination.url; if (e.cancelable) e.preventDefault(); };
+          if (window.navigation) navigation.addEventListener("navigate", on);
+          const all = [], seen = new Set();
+          try {
+            for (let page = 1; page <= 30; page++) {
+              const rows = [...doc.querySelectorAll("table tbody tr")];
+              let old = false;
+              for (const tr of rows) {
+                // 넓은 화면: 번호|제목|작성자|날짜|조회 칸 / 좁은 화면: 한 칸에 제목 + (작성자·날짜·조회) → 둘 다 읽어요
+                const td = [...tr.children].map((c) => c.innerText.trim());
+                const span = [...tr.querySelectorAll("span")].find((e) => {
+                  const k = Object.keys(e).find((k) => k.startsWith("__reactProps"));
+                  return k && e[k].onClick;
+                }) || tr.querySelector("span");
+                const parts = span ? [...span.children].map((c) => c.innerText.trim()).filter(Boolean) : [];
+                const date = (tr.innerText.match(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/) || [""])[0];
+                let author = td.length >= 4 ? td[2] : "";
+                if (!author) {  // 좁은 화면: 날짜 바로 앞 글자가 작성자
+                  const leaf = [...tr.querySelectorAll("span")].filter((e) => !e.children.length).map((e) => e.innerText.trim());
+                  const di = leaf.indexOf(date);
+                  author = di > 0 && !parts.includes(leaf[di - 1]) ? leaf[di - 1] : "";
+                }
+                const title = parts.length > 1 ? parts.slice(1).join(" ") : (span?.innerText.trim() || td[1] || "");
+                const key = title + "|" + date;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                const row = { no: /^\d+$/.test(td[0]) ? td[0] : "", course: parts.length > 1 ? parts[0] : "", title, author, date };
+                if (cutoff && ts(row.date) && ts(row.date) < cutoff) { old = true; continue; }
+                if (window.navigation && span) { last = null; span.click(); await wait(120); if (last) row.url = last; }
+                all.push(row);
               }
-              navigation.removeEventListener("navigate", on);
-              return out;
-            },
-          });
-          (links?.result || []).forEach((u, i) => { if (got[i] && u) got[i].url = u; });
-        } catch {}
-        return got;
-      }
+              if (old) break;
+              // 다음 쪽: 번호(page+1)가 보이면 그걸, 없으면 번호 옆 화살표(다음 묶음)
+              const btns = [...doc.querySelectorAll("div")].filter((e) => {
+                const k = Object.keys(e).find((k) => k.startsWith("__reactProps"));
+                return k && e[k].onClick && !e.closest("table");
+              });
+              const nums = btns.filter((e) => /^\d+$/.test(e.innerText.trim()));
+              const next = nums.find((e) => +e.innerText.trim() === page + 1) || (nums.length ? nums[nums.length - 1].nextElementSibling : null);
+              if (!next) break;
+              const before = doc.querySelector("table tbody tr td")?.innerText;
+              next.click();
+              let moved = false;
+              for (let k = 0; k < 20 && !moved; k++) { await wait(250); moved = doc.querySelector("table tbody tr td")?.innerText !== before; }
+              if (!moved) break;  // 마지막 쪽
+            }
+          } finally {
+            if (window.navigation) navigation.removeEventListener("navigate", on);
+          }
+          return all;
+        },
+      }).catch(() => [null]);
+      if (Array.isArray(res?.result)) return res.result;
     }
     return [];
   } finally {

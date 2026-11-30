@@ -342,7 +342,8 @@ class SchedulePage(Scroll):
                 card.add(self._item_row(it))
             self.add(card)
         # LMS 받은 메시지·공지 한 줄 요약 (누르면 자세히)
-        ns = [n for n in be.notices() if n.get("summary") or n.get("title")][:20]
+        all_ns = [n for n in be.notices() if n.get("summary") or n.get("title")]
+        ns = all_ns if getattr(self, "_ns_all", False) else all_ns[:30]
         pend, busy = be.notices_state()
         if not ns:  # 아직 없을 때도 어디서 오는지 알 수 있게
             self.add(row(label("공지·메시지 요약", "H2"), "stretch"))
@@ -352,13 +353,19 @@ class SchedulePage(Scroll):
             self.add(c)
         if ns:
             sub = f"AI가 {pend}개 정리하는 중 · 끝나면 자동으로 바뀌어요" if pend and busy else "누르면 자세히 · 날짜는 위 일정에 들어가요"
-            self.add(row(label("공지·메시지 요약", "H2"), label(sub, "Faint"), "stretch"))
+            nmsg = sum(1 for n in all_ns if n.get("kind") == "message")
+            self.add(row(label("공지·메시지 요약", "H2"), label(f"{len(all_ns)}개 (공지 {len(all_ns) - nmsg} · 메시지 {nmsg})", "Faint"),
+                         label(sub, "Faint"), "stretch", spacing=10))
             card = Card()
             for k, n in enumerate(ns):
                 if k:
                     card.add(hline())
                 card.add(_NoticeRow(n, lambda _=None, n=n: NoticeDialog(self, n).exec()))
             self.add(card)
+            if len(all_ns) > len(ns):
+                more = IconButton(f"모두 보기 ({len(all_ns)}개)", "expand")
+                more.clicked.connect(lambda: (setattr(self, "_ns_all", True), self.draw()))
+                self.add(row(more, "stretch"))
         if pend and busy:  # 정리가 끝나면 다시 그려요
             QTimer.singleShot(4000, self._recheck)
         self.end()

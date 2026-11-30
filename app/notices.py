@@ -38,6 +38,13 @@ def save_incoming(items):
             nid = str(it.get("id") or "")
             if not nid or _dupe_board(d, it):
                 continue
+            if nid.startswith("board:") and nid not in d["items"]:
+                # 화면 폭에 따라 글 번호가 없을 때도 있어서, 제목+날짜가 같은 전체게시물 글은 같은 글로 봐요
+                t, dt_ = _norm(it.get("title")), it.get("date")
+                same = next((k for k, x in d["items"].items() if k.startswith("board:") and _norm(x.get("title")) == t and x.get("date") == dt_), None)
+                if same:
+                    nid = same
+                    it = {**it, "id": same}
             old = d["items"].get(nid)
             if old and old.get("body") == it.get("body"):
                 for k in ("url", "locked"):  # 본문은 같아도 실제 글 주소 같은 건 새로 알게 될 수 있어요
@@ -50,7 +57,7 @@ def save_incoming(items):
     return new
 
 
-def recent(limit=30):
+def recent(limit=500):
     d = _load()
     items = [x for x in d["items"].values() if not _dupe_board(d, x)]
     items.sort(key=lambda x: -(x.get("date") or 0))
@@ -103,7 +110,6 @@ def process(progress=None):
         d0 = _load()
         todo = [x for x in d0["items"].values() if _needs(x) and not _dupe_board(d0, x)]
         todo.sort(key=lambda x: -(x.get("date") or 0))
-        todo = todo[:40]  # 처음에 너무 많으면 최근 것부터
         events = []
         for k in range(0, len(todo), 8):
             part = todo[k:k + 8]
