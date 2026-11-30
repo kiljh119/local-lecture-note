@@ -29,6 +29,15 @@ def save_text(parent, name, text, flt="텍스트 (*.txt)"):
         Path(path).write_text(text, encoding="utf-8")
 
 
+def card_question(c):
+    """카드 내용으로 AI에게 물을 질문 (버튼 신호가 넘기는 False가 섞이지 않게 카드 자체를 받아요)."""
+    front, back = no_emoji(c.get("front", "")).strip(), no_emoji(c.get("back", "")).strip()
+    if c.get("term"):
+        return (f"'{front}' 개념을 쉽게 설명해줘. 강의에서는 이렇게 정리됐어: {back}\n"
+                f"강의에서 어떤 맥락으로 나왔는지, 예시와 함께 알려줘.")
+    return f"플래시카드 질문: {front}\n답: {back}\n왜 이게 답인지 강의 내용을 바탕으로 쉽게 설명해줘."
+
+
 def clamp2(w, full=None):
     """QLabel을 두 줄까지만 보여주기 (위에 맞춰 자르고, 전체 글은 툴팁으로)."""
     w.setAlignment(Qt.AlignTop | Qt.AlignLeft)
@@ -211,7 +220,7 @@ class _CardFace(QFrame):
         t = QLabel(text)
         t.setWordWrap(True)
         t.setAlignment(Qt.AlignCenter)
-        t.setStyleSheet(f"color:{T['text']}; font-size:26px; font-weight:700; background:transparent;")
+        t.setStyleSheet(f"color:{T['text']}; font-size:30px; font-weight:700; background:transparent;")
         v.addWidget(t)
         v.addStretch(1)
         h = label("눌러서 뜻 보기", "Faint")
@@ -220,10 +229,14 @@ class _CardFace(QFrame):
 
     def show_back(self, term, text, info, seek, quotes=(), more=False, on_more=None, on_ask=None):
         v = self._page()
+        short = not info and not quotes
+        if short:
+            v.addStretch(1)  # 짧은 답은 가운데로
         if term:
             v.addWidget(label(term, "Faint", wrap=True))
         t = label(text, wrap=True)
-        t.setStyleSheet(f"color:{T['text']}; font-size:19px; font-weight:600; line-height:150%; background:transparent;")
+        size = 22 if len(text) <= 60 else 19 if len(text) <= 140 else 17
+        t.setStyleSheet(f"color:{T['text']}; font-size:{size}px; font-weight:600; line-height:150%; background:transparent;")
         v.addWidget(t)
         if info:
             v.addSpacing(8)
@@ -1076,7 +1089,6 @@ class LectureView(QWidget):
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 16, 0, 16)
         v.setSpacing(10)
-        marks = (self.d.get("marks") or {}).get("concepts", {})
         segs = self.d.get("transcript") or []
         src = getattr(self, "_csrc", "concept")
         concepts = self.d.get("concepts") or []
@@ -1085,9 +1097,14 @@ class LectureView(QWidget):
         else:
             src = "flash"
             cards = [{"front": c["front"], "back": c["back"], "time": c.get("time")} for c in (self.d.get("flashcards") or [])]
+        # 외움·헷갈림 표시: 개념 카드는 개념 이름으로, 플래시카드는 앞면 글로 따로 저장해요
+        mkind = "concepts" if src == "concept" else "cards"
+        marks = (self.d.get("marks") or {}).setdefault(mkind, {}) if isinstance(self.d.get("marks"), dict) else {}
+        for c in cards:
+            c["key"] = c.get("term") or c["front"]
         only_conf = getattr(self, "_conly_cards", False)
         if only_conf:
-            cards = [c for c in cards if c.get("term") and marks.get(c["term"]) == "confused"]
+            cards = [c for c in cards if marks.get(c["key"]) == "confused"]
         st = self.__dict__.setdefault("_cardst", {})
         if st.get("key") != (src, only_conf, len(cards)):
             st.update(key=(src, only_conf, len(cards)), i=0, back=False, order=list(range(len(cards))))
@@ -1113,10 +1130,22 @@ class LectureView(QWidget):
             v.addWidget(label("헷갈린 카드가 없어요." if only_conf else "카드가 없어요.", "Muted"))
             v.addStretch(1)
             return w
+        # 왼쪽: 카드(적당한 크기) + 버튼 / 오른쪽: 진행 상황 + 전체 카드 목록 (누르면 그 카드로)
+        body = QHBoxLayout()
+        body.setSpacing(18)
+        v.addLayout(body, 1)
+        left = QVBoxLayout()
+        left.setSpacing(10)
+        lw = QWidget()
+        lw.setLayout(left)
+        lw.setMaximumWidth(760)
+        body.addStretch(1)
+        body.addWidget(lw, 4, Qt.AlignVCenter)
         dotbar = _DotBar()
-        v.addWidget(dotbar)
+        left.addWidget(dotbar)
         face = _CardFace()
-        v.addWidget(face, 1)
+        face.setFixedHeight(330)
+        left.addWidget(face)
         conf_b = QPushButton()
         know_b = QPushButton()
         for b, col in ((conf_b, T["danger"]), (know_b, T["ok"])):
@@ -1125,10 +1154,61 @@ class LectureView(QWidget):
         conf_b.setStyleSheet(f"QPushButton{{font-size:15px;font-weight:600;border-radius:10px;}}")
         know_b.setStyleSheet(f"QPushButton{{font-size:15px;font-weight:600;border-radius:10px;background:{T['ok']};color:white;border:none;}}"
                              f"QPushButton:hover{{background:{T['ok']};}}")
-        v.addLayout(row(conf_b, know_b, spacing=10))
+        left.addLayout(row(conf_b, know_b, spacing=10))
         prev, nxt = tool("left", "이전"), tool("right", "다음")
         hint = label("Space 뒤집기   ← → 넘기기   1 헷갈려요   2 외웠어요", "Faint")
-        v.addLayout(row(prev, "stretch", hint, "stretch", nxt))
+        left.addLayout(row(prev, "stretch", hint, "stretch", nxt))
+        # 오른쪽 패널
+        side = QFrame()
+        side.setObjectName("CardSide")
+        side.setStyleSheet(f"#CardSide{{background:{T['surface']}; border:1px solid {T['line']}; border-radius:12px;}}")
+        side.setMinimumWidth(240)
+        side.setMaximumWidth(340)
+        sv = QVBoxLayout(side)
+        sv.setContentsMargins(16, 14, 16, 14)
+        sv.setSpacing(8)
+        sv.addWidget(label("진행 상황", "H3"))
+        stat = label("", "Muted", wrap=True)
+        sv.addWidget(stat)
+        pbar = QProgressBar()
+        pbar.setTextVisible(False)
+        pbar.setFixedHeight(6)
+        pbar.setRange(0, max(1, len(cards)))
+        sv.addWidget(pbar)
+        sv.addSpacing(6)
+        sv.addWidget(label("전체 카드", "H3"))
+        lst = QListWidget()
+        lst.setFrameShape(QFrame.NoFrame)
+        lst.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        lst.setTextElideMode(Qt.ElideRight)
+        lst.setStyleSheet(f"QListWidget{{background:transparent; outline:none;}}"
+                          f"QListWidget::item{{padding:6px 8px; border-radius:7px; color:{T['text']};}}"
+                          f"QListWidget::item:selected{{background:{T['accent_soft']}; color:{T['text']};}}"
+                          f"QListWidget::item:hover{{background:{T['hover']};}}")
+        sv.addWidget(lst, 1)
+        side.setFixedHeight(480)
+        body.addWidget(side, 2, Qt.AlignVCenter)
+        body.addStretch(1)
+
+        def fill_list():
+            lst.blockSignals(True)
+            lst.clear()
+            for j, kk in enumerate(st["order"]):
+                c2 = cards[kk]
+                m = marks.get(c2["key"])
+                dot = "✓" if m == "known" else "?" if m == "confused" else "·"
+                it = QListWidgetItem(f"{dot}  {no_emoji(c2['front'])}")
+                it.setForeground(QColor(T["ok"] if m == "known" else T["danger"] if m == "confused" else T["text"]))
+                it.setToolTip(no_emoji(c2["front"]))
+                lst.addItem(it)
+            lst.setCurrentRow(st["i"])
+            lst.blockSignals(False)
+
+        def jump(r):
+            if 0 <= r < len(cards) and r != st["i"]:
+                st.update(i=r, back=False, more=False)
+                draw()
+        lst.currentRowChanged.connect(jump)
 
         def draw():
             k = st["order"][st["i"]]
@@ -1148,20 +1228,23 @@ class LectureView(QWidget):
                 def more():
                     st["more"] = True
                     draw()
-                face.show_back(c["front"] if c.get("term") else "", no_emoji(c["back"]), info, self.player.seek,
+                face.show_back(no_emoji(c["front"]), no_emoji(c["back"]), info, self.player.seek,
                                quotes=q, more=st.get("more", False), on_more=more,
-                               on_ask=lambda t=c["front"]: self.ask_about(f"'{t}'를 쉽게 설명해줘. 강의에서 어떤 맥락으로 나왔어?"))
+                               on_ask=lambda _=False, c=c: self.ask_about(card_question(c)))
             else:
                 face.show_front(no_emoji(c["front"]))
             states = []
             for j, kk in enumerate(st["order"]):
-                t = cards[kk].get("term")
-                states.append("cur" if j == st["i"] else marks.get(t) if t else None)
+                states.append("cur" if j == st["i"] else marks.get(cards[kk]["key"]))
             dotbar.set(states)
-            nk = sum(1 for c2 in cards if c2.get("term") and marks.get(c2["term"]) == "known")
-            ncf = sum(1 for c2 in cards if c2.get("term") and marks.get(c2["term"]) == "confused")
+            nk = sum(1 for c2 in cards if marks.get(c2["key"]) == "known")
+            ncf = sum(1 for c2 in cards if marks.get(c2["key"]) == "confused")
             conf_b.setText(f"?  헷갈려요  {ncf}")
             know_b.setText(f"✓  외웠어요  {nk}")
+            left_n = len(cards) - nk
+            stat.setText(f"외웠어요 {nk} · 헷갈려요 {ncf} · 남은 카드 {left_n}")
+            pbar.setValue(nk)
+            fill_list()
 
         def flip():
             st["back"] = not st["back"]
@@ -1175,14 +1258,13 @@ class LectureView(QWidget):
 
         def rate(val):
             c = cards[st["order"][st["i"]]]
-            if c.get("term"):
-                cur = marks.get(c["term"])
-                new = None if cur == val else val
-                be.mark(self.lid, "concepts", c["term"], new)
-                if new:
-                    marks[c["term"]] = new
-                else:
-                    marks.pop(c["term"], None)
+            cur = marks.get(c["key"])
+            new = None if cur == val else val
+            be.mark(self.lid, mkind, c["key"], new)
+            if new:
+                marks[c["key"]] = new
+            else:
+                marks.pop(c["key"], None)
             move(1)
 
         def shuffle():
