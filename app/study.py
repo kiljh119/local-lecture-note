@@ -144,9 +144,11 @@ def make_concepts(lid):
               "- definition: 강의에서 설명한 방식대로 1~3문장\n"
               "- general: 교과서·사전식 일반 정의 1문장\n"
               "- aliases: 다른 이름·약어 (없으면 빈 배열)\n"
-              "- related: 이 목록 안의 다른 term 중 이 개념에 포함되거나 밀접한 것 0~4개 (term 그대로)\n"
+              "- includes: 이 개념에 포함되는(하위) 개념, prereq: 먼저 알아야 할 개념, compare: 비교·대조되는 개념 — 각각 0~3개. "
+              "이 목록의 다른 term이면 term 그대로, 아니면 '한국어 (English)' 꼴\n"
               "- importance: 1~3 (3이 가장 중요), time: 처음 나온 시간 mm:ss\n"
-              '형식: [{"term":"...","definition":"...","general":"...","aliases":["..."],"related":["..."],"importance":3,"time":"mm:ss"}]\n\n'
+              '형식: [{"term":"...","definition":"...","general":"...","aliases":["..."],"includes":["..."],"prereq":["..."],'
+              '"compare":["..."],"importance":3,"time":"mm:ss"}]\n\n'
               + _sections_text(sections))
     res = []
     for _ in range(2):  # 비어 있으면 한 번 더 (빈 결과는 저장하지 않아요)
@@ -162,6 +164,7 @@ def make_concepts(lid):
             "general": str(c.get("general") or "").strip(),
             "aliases": [str(a).strip() for a in (c.get("aliases") or []) if str(a).strip()][:4],
             "related": [str(a).strip() for a in (c.get("related") or []) if str(a).strip()][:4],
+            **{k: [str(a).strip() for a in (c.get(k) or []) if str(a).strip()][:3] for k in ("includes", "prereq", "compare")},
             "importance": int(c.get("importance", 2) or 2),
             "time": parse_time(c.get("time", 0)),
         }
@@ -182,17 +185,27 @@ def _keywords(concept):
 def concept_quotes(segs, concept, n=4):
     """'강의에서 한 말': 받아쓰기에서 이 개념이 나온 줄들 (시간, 글). AI 없이 바로 찾아요."""
     keys = _keywords(concept)
-    out, last = [], -999
+    hits = []
     for s in segs:
-        txt = s.get("orig") or s.get("text") or ""
+        txt = (s.get("orig") or s.get("text") or "").strip()
         low = txt.lower()
-        if any(k in low for k in keys) and s["start"] - last > 20:  # 너무 붙은 줄은 하나만
-            out.append((s["start"], txt.strip()))
-            last = s["start"]
-    if len(out) > n:  # 강의 전체에 고르게
-        step = len(out) / n
-        out = [out[int(i * step)] for i in range(n)]
-    return out
+        if not any(k in low for k in keys):
+            continue
+        # 설명하는 줄일수록 위로: '~란/~라는/~은 …이다', 'is/means/called', 적당한 길이. 인사·제목만 있는 줄은 아래로
+        score = min(len(txt), 80) / 80
+        if re.search(r"(이?란|라는|라고|이라고|뜻|의미|정의|말해|이다|입니다|합니다|is |means|called|refers|defin)", low):
+            score += 1
+        if re.search(r"(안녕하세요|진행할|강의를 시작|오늘은)", txt):
+            score -= 1
+        hits.append((score, s["start"], txt))
+    hits.sort(key=lambda h: -h[0])
+    out = []
+    for score, t, txt in hits:  # 점수 높은 순으로, 너무 가까운 시간은 하나만
+        if all(abs(t - t2) > 20 for t2, _ in out):
+            out.append((t, txt))
+        if len(out) >= n:
+            break
+    return sorted(out)
 
 
 # ---------- 4. 퀴즈 ----------

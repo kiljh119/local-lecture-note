@@ -29,6 +29,15 @@ def save_text(parent, name, text, flt="텍스트 (*.txt)"):
         Path(path).write_text(text, encoding="utf-8")
 
 
+def clamp2(w, full=None):
+    """QLabel을 두 줄까지만 보여주기 (위에 맞춰 자르고, 전체 글은 툴팁으로)."""
+    w.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+    w.setMaximumHeight(w.fontMetrics().lineSpacing() * 2 + 4)
+    if full:
+        w.setToolTip(full)
+    return w
+
+
 def time_btn(sec, cb, text=None):
     b = QPushButton(text or be.fmt(sec))
     b.setObjectName("Ghost")
@@ -209,7 +218,7 @@ class _CardFace(QFrame):
         h.setAlignment(Qt.AlignCenter)
         v.addWidget(h)
 
-    def show_back(self, term, text, info, seek):
+    def show_back(self, term, text, info, seek, quotes=(), more=False, on_more=None, on_ask=None):
         v = self._page()
         if term:
             v.addWidget(label(term, "Faint", wrap=True))
@@ -232,6 +241,40 @@ class _CardFace(QFrame):
                 col.addLayout(row(time_btn(at, seek, "▶ " + be.fmt(at)), "stretch"))
             h.addLayout(col, 1)
             v.addLayout(h)
+        if quotes:  # 강의에서 한 말: 처음엔 하나(두 줄), '더 보기'로 전부
+            h = QHBoxLayout()
+            h.setSpacing(14)
+            k = label("강의에서 한 말", "Faint")
+            k.setFixedWidth(90)
+            h.addWidget(k, 0, Qt.AlignTop)
+            col = QVBoxLayout()
+            col.setSpacing(6)
+            for t, txt in (quotes if more else quotes[:1]):
+                q = label(f"“{txt if more or len(txt) <= 90 else txt[:88] + '…'}”", "Muted", wrap=True)
+                if not more:
+                    clamp2(q, txt)
+                col.addWidget(q)
+                tb = time_btn(t, seek, "▶ " + be.fmt(t))
+                tb.setStyleSheet(f"color:{T['ok']}; padding:2px 4px; font-weight:600;")
+                extra = []
+                if not more and on_more and (len(quotes) > 1 or len(txt) > 40):
+                    mb = QPushButton("더 보기")
+                    mb.setObjectName("Ghost")
+                    mb.setCursor(Qt.PointingHandCursor)
+                    mb.setStyleSheet(f"color:{T['text']}; font-weight:600; padding:2px 6px;")
+                    mb.clicked.connect(on_more)
+                    extra.append(mb)
+                col.addLayout(row(tb, *extra, "stretch", spacing=6))
+            h.addLayout(col, 1)
+            v.addLayout(h)
+        if on_ask:
+            v.addSpacing(6)
+            a = QPushButton("AI에게 묻기 ↗")
+            a.setObjectName("Ghost")
+            a.setCursor(Qt.PointingHandCursor)
+            a.setStyleSheet(f"color:{T['text']}; font-weight:600; padding:2px 0; text-align:left;")
+            a.clicked.connect(on_ask)
+            v.addLayout(row(a, "stretch"))
         v.addStretch(1)
         self.scroll.verticalScrollBar().setValue(0)
 
@@ -741,7 +784,7 @@ class LectureView(QWidget):
     def _concept_card(self, c, mk, is_open, quotes, deep, opened):
         """접으면 두 줄 미리보기 + 나온 시간, 펼치면 일반 정의·다른 이름·강의에서 한 말·관련 개념."""
         card = Card()
-        card.lay.setSpacing(6)
+        card.lay.setSpacing(10 if is_open else 6)  # 펼치면 항목 사이를 넉넉하게
         hd = QHBoxLayout()
         hd.setSpacing(8)
         hd.addWidget(label(c["term"], "H3", wrap=True), 1)
@@ -759,8 +802,7 @@ class LectureView(QWidget):
         card.add(hd)
         body = label(no_emoji(c["definition"]), wrap=True, select=is_open)
         if not is_open:  # 두 줄까지만
-            fm = body.fontMetrics()
-            body.setMaximumHeight(fm.lineSpacing() * 2 + 2)
+            clamp2(body)
             body.setCursor(Qt.PointingHandCursor)
             body.mousePressEvent = lambda e: toggle()
         card.add(body)
@@ -779,50 +821,69 @@ class LectureView(QWidget):
 
         if not is_open:
             chips = [time_btn(t, self.player.seek, "▶ " + be.fmt(t)) for t in times[:2]]
+            for ch in chips:
+                ch.setStyleSheet(f"color:{T['ok']}; padding:2px 4px; font-weight:600;")
             more = [label(f"+{len(times) - 2}", "Faint")] if len(times) > 2 else []
             card.add(row(*chips, *more, "stretch", *marks_row(), spacing=2))
             return card
-        # 펼침
-        grid = QVBoxLayout()
-        grid.setSpacing(6)
+        # 펼침 (회색 이름표 + 글이 한 문단으로, 강의에서 한 말은 두 줄까지, 관계는 포함·먼저 알 것·비교)
+        import html as _h
 
-        def info_row(name, w):
-            h = QHBoxLayout()
-            h.setSpacing(12)
-            k = label(name, "Faint")
-            k.setFixedWidth(78)
-            h.addWidget(k, 0, Qt.AlignTop)
-            h.addWidget(w, 1)
-            grid.addLayout(h)
+        def tagged(name, text):
+            w = label("", wrap=True, select=True)
+            w.setTextFormat(Qt.RichText)
+            w.setText(f"<span style='color:{T['text3']}'>{name}</span>&nbsp; <span style='color:{T['text']}'>{_h.escape(text)}</span>")
+            w.setStyleSheet("line-height:150%;")
+            return w
         if c.get("general"):
-            info_row("일반 정의", label(no_emoji(c["general"]), "Muted", wrap=True, select=True))
+            card.add(tagged("일반 정의", no_emoji(c["general"])))
         if c.get("aliases"):
-            info_row("다른 이름", label(" · ".join(c["aliases"]), "Muted", wrap=True))
+            card.add(tagged("다른 이름", ", ".join(c["aliases"])))
+        if c.get("compare"):
+            card.add(tagged("비교하는 개념", ", ".join(c["compare"])))
         if quotes:
-            qw = QWidget()
-            qv = QVBoxLayout(qw)
-            qv.setContentsMargins(0, 0, 0, 0)
-            qv.setSpacing(4)
-            for t, txt in quotes:
-                qv.addLayout(row(time_btn(t, self.player.seek, "▶ " + be.fmt(t)), label(txt, "Muted", wrap=True, select=True), spacing=6, stretch_last=False))
-            info_row("강의에서 한 말", qw)
-        if c.get("related"):
-            info_row("관련 개념", label(" · ".join(c["related"]), "Muted", wrap=True))
+            card.add(label("강의에서 한 말", "Faint"))
+            for t, txt in quotes[:3]:
+                tb = time_btn(t, self.player.seek, "▶ " + be.fmt(t))
+                tb.setStyleSheet(f"color:{T['ok']}; padding:2px 4px; font-weight:600;")
+                q = clamp2(label(txt if len(txt) <= 110 else txt[:108] + "…", wrap=True), txt)  # 두 줄까지
+                h = QHBoxLayout()
+                h.setSpacing(8)
+                h.addWidget(tb, 0, Qt.AlignTop)
+                h.addWidget(q, 1)
+                card.add(h)
+        rel = [("포함", x) for x in c.get("includes") or []] + [("먼저 알 것", x) for x in c.get("prereq") or []]
+        if not rel and c.get("related"):
+            rel = [("관련", x) for x in c["related"]]
+        if rel:
+            w = label("", wrap=True)
+            w.setTextFormat(Qt.RichText)
+            w.setText(" · ".join(f"<span style='color:{T['text3']}'>{k}</span> <span style='color:{T['text']}'>{_h.escape(x)}</span>" for k, x in rel))
+            card.add(w)
         if deep:
             for k, val in deep.items():
                 if k != "time" and val:
-                    info_row(k, label(no_emoji(val), "Muted", wrap=True, select=True))
-        card.add(grid)
-        dp = IconButton("더 깊게 파고들기", "layers", "Ghost")
+                    card.add(tagged(k, no_emoji(val)))
+
+        def link(text, fn):
+            b = QPushButton(text + " ↗")
+            b.setObjectName("Ghost")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setStyleSheet(f"color:{T['text']}; padding:2px 0; font-weight:500; text-align:left;")
+            b.clicked.connect(fn)
+            return b
+        mm = link("마인드맵에서 보기", lambda: self.show_tab("mindmap"))
+        ask = link("AI에게 물어보기", lambda _=False, t=c["term"]: self.ask_about(f"'{t}'를 쉽게 설명해줘. 강의에서 어떤 맥락으로 나왔어?"))
+        dp = link("더 깊게 파고들기", lambda: None)
 
         def go_deep(_=False, t=c["term"], b=dp):
             b.setEnabled(False)
             b.setText("강의에서 찾는 중…")
             be.run(be.deeper, self.lid, t, on_done=lambda *_: self.reload(), on_error=lambda m: (QMessageBox.warning(self, "실패", m), self.reload()))
+        dp.clicked.disconnect()
         dp.clicked.connect(go_deep)
-        ask = IconButton("AI에게 물어보기", "chat", "Ghost")
-        ask.clicked.connect(lambda _=False, t=c["term"]: self.ask_about(f"'{t}'를 쉽게 설명해줘. 강의에서 어떤 맥락으로 나왔어?"))
-        card.add(row(dp, ask, "stretch", *marks_row(), spacing=2))
+        card.add(row(mm, ask, dp, "stretch", spacing=18))
+        card.add(row("stretch", *marks_row(), spacing=2))
         return card
 
     def ask_about(self, text):
@@ -1070,12 +1131,16 @@ class LectureView(QWidget):
                     info.append(("다른 이름", " · ".join(cc["aliases"]), None))
                 if cc.get("general"):
                     info.append(("일반 정의", cc["general"], None))
-                q = concept_quotes(segs, cc, 1) if cc else []
-                if q:
-                    info.append(("강의에서 한 말", f"“{q[0][1]}”", q[0][0]))
-                elif c.get("time"):
+                q = concept_quotes(segs, cc, 4) if cc else []
+                if not q and c.get("time"):
                     info.append(("강의 위치", "", c["time"]))
-                face.show_back(c["front"] if c.get("term") else "", no_emoji(c["back"]), info, self.player.seek)
+
+                def more():
+                    st["more"] = True
+                    draw()
+                face.show_back(c["front"] if c.get("term") else "", no_emoji(c["back"]), info, self.player.seek,
+                               quotes=q, more=st.get("more", False), on_more=more,
+                               on_ask=lambda t=c["front"]: self.ask_about(f"'{t}'를 쉽게 설명해줘. 강의에서 어떤 맥락으로 나왔어?"))
             else:
                 face.show_front(no_emoji(c["front"]))
             states = []
@@ -1095,6 +1160,7 @@ class LectureView(QWidget):
         def move(d):
             st["i"] = (st["i"] + d) % len(cards)
             st["back"] = False
+            st["more"] = False
             draw()
 
         def rate(val):
