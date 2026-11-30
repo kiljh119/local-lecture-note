@@ -157,8 +157,16 @@ async function syncNotices(courses, cname, force = false) {
     for (const r of rows || []) {
       const ts = Date.parse((r.date || "").replace(" ", "T") + ":00+09:00") / 1000;
       if (ts && ts * 1000 < cutoff) continue;
+      // 글 본문: 실제 글 주소를 알면 LMS에서 읽어요 (지난 학기·아직 안 열린 과목은 LMS가 막아서 제목만)
+      let body = "", locked = false;
+      const m = (r.url || "").match(/\/courses\/(\d+)\/discussion_topics\/(\d+)/);
+      if (m) {
+        try { body = htmlText((await canvas(`/api/v1/courses/${m[1]}/discussion_topics/${m[2]}`)).message).slice(0, 4000); }
+        catch { locked = true; }
+      }
       out.push({ id: `board:${r.no}:${r.title}`.slice(0, 120), kind: "announcement", course: cleanName(r.course || ""),
-        title: r.title || "", body: `${r.title || ""} (작성: ${r.author || ""}, ${r.date || ""})`, date: ts || null, url: `${LMS}/accounts/1/external_tools/10?launch_type=global_navigation` });
+        title: r.title || "", body: body || `${r.title || ""} (작성: ${r.author || ""}, ${r.date || ""})`, locked,
+        date: ts || null, url: r.url || `${LMS}/accounts/1/external_tools/10?launch_type=global_navigation` });
     }
   } catch {}
   if (out.length) {

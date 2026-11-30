@@ -250,7 +250,11 @@ class NoticeDialog(QDialog):
         sc.add(label("원문", "H3"))
         c = Card(flat=True)
         if title_only:
-            c.add(label("이 글은 전체게시물 목록에서 제목만 가져왔어요. 본문은 LMS에서 볼 수 있어요.", "Muted", wrap=True))
+            why = ("LMS가 이 글을 막아 두었어요 (지난 학기 과목이거나 아직 열리지 않은 과목). LMS에서 직접 열어도 '접근 불가'로 나와서, 제목과 작성 정보만 가져올 수 있어요."
+                   if n.get("locked") else
+                   "전체게시물 목록에서 제목만 가져왔어요. 크롬 확장에서 '지금 가져오기'를 한 번 더 누르면 열 수 있는 글은 본문까지 가져와요.")
+            c.add(label(no_emoji(body), wrap=True, select=True))
+            c.add(label(why, "Faint", wrap=True))
         else:
             c.add(label(no_emoji(body), wrap=True, select=True))
         sc.add(c)

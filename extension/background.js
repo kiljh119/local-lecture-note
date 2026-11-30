@@ -203,7 +203,33 @@ async function scrapeBoard() {
         },
       }).catch(() => []);
       const got = res.map((r) => r.result).find((x) => Array.isArray(x) && x.length);
-      if (got) return got;
+      if (got) {
+        // 글마다 실제 주소 알아내기: 제목을 눌렀을 때 가려는 주소만 기록하고 이동은 막아요 (화면 그대로)
+        try {
+          const [links] = await chrome.scripting.executeScript({
+            target: { tabId: tab.id }, world: "MAIN",
+            func: async () => {
+              const doc = [...document.querySelectorAll("iframe")].map((i) => { try { return i.contentDocument; } catch (e) { return null; } })
+                .find((d) => d && d.querySelector("table tbody tr"));
+              if (!doc || !window.navigation) return [];
+              let last = null;
+              const on = (e) => { last = e.destination.url; if (e.cancelable) e.preventDefault(); };
+              navigation.addEventListener("navigate", on);
+              const out = [];
+              for (const tr of doc.querySelectorAll("table tbody tr")) {
+                last = null;
+                tr.children[1]?.querySelector("span")?.click();
+                await new Promise((r) => setTimeout(r, 150));
+                out.push(last);
+              }
+              navigation.removeEventListener("navigate", on);
+              return out;
+            },
+          });
+          (links?.result || []).forEach((u, i) => { if (got[i] && u) got[i].url = u; });
+        } catch {}
+        return got;
+      }
     }
     return [];
   } finally {

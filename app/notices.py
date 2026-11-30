@@ -40,6 +40,9 @@ def save_incoming(items):
                 continue
             old = d["items"].get(nid)
             if old and old.get("body") == it.get("body"):
+                for k in ("url", "locked"):  # 본문은 같아도 실제 글 주소 같은 건 새로 알게 될 수 있어요
+                    if k in it:
+                        old[k] = it[k]
                 continue
             d["items"][nid] = {**(old or {}), **it, "done": False}
             new += 1
